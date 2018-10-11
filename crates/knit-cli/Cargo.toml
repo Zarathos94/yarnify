@@ -1,0 +1,16 @@
+[package]
+name = "knit-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Native harness: relax a knit patch and check it curls, is anisotropic, and conserves energy — the correctness gate — plus a headless-wgpu shader check"
+
+[[bin]]
+name = "knit"
+path = "src/main.rs"
+
+[dependencies]
+knit.workspace = true
