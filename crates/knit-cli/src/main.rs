@@ -2,19 +2,26 @@
 //!
 //! A knit simulator that merely draws tubes is a puppet; the test that it is *knit* is behavioural.
 //! `check` relaxes a free stockinette patch and measures the two things a real knit does and a
-//! normal-mapped sheet cannot: its free edges **curl** out of plane (course and wale edges rolling
-//! opposite ways), and its in-plane stiffness is strongly **anisotropic** between course and wale.
-//! It also confirms the relaxation dissipates energy rather than exploding. Green here, or the build
-//! is not done — the analogue of the sibling repos' RDS-decode and NEES gates.
+//! normal-mapped sheet cannot: its free edges **curl** out of plane, and its in-plane stiffness is
+//! strongly **anisotropic** between course and wale — plus that the relaxation dissipates energy
+//! rather than exploding. `gpucheck` runs the browser's WGSL compute headless through wgpu and
+//! checks it against this CPU reference. `plotdata` emits the CSVs behind the paper's figures.
+//! Green here, or the build is not done — the analogue of the sibling repos' RDS-decode and NEES
+//! gates.
+
+mod gpu;
 
 use knit::geom::SEG;
 use knit::metrics::{anisotropy, curl, energy, Anisotropy, Curl};
 use knit::{stockinette, Gauge, Params, Sim};
+use std::fmt::Write as _;
 
 fn main() {
     let cmd = std::env::args().nth(1).unwrap_or_else(|| "check".into());
     let ok = match cmd.as_str() {
         "check" => check(),
+        "gpucheck" => gpu::gpucheck(),
+        "plotdata" => plotdata(),
         other => {
             eprintln!("knit — yarn-level knit gate\nusage: knit <check|gpucheck|plotdata>\nunknown: {other}");
             std::process::exit(2);
@@ -26,24 +33,21 @@ fn main() {
 }
 
 fn check() -> bool {
-    let cols = 16;
-    let rows = 16;
+    let (cols, rows) = (16, 16);
     let gauge = Gauge::default();
     let p = Params::default();
-    let nodes = cols * rows * SEG;
     println!(
-        "Relaxing a {cols}×{rows} stockinette patch — {} stitches, {nodes} yarn nodes, {} interlock contacts\n",
+        "Relaxing a {cols}×{rows} stockinette patch — {} stitches, {} yarn nodes, {} interlock contacts\n",
         cols * rows,
+        cols * rows * SEG,
         2 * cols * (rows - 1)
     );
 
     let mut sim = Sim::new(stockinette(cols, rows, gauge), p);
     let e0 = energy(&sim).total();
     let steps = 12000;
-    let mut peak = 0.0_f32;
     for k in 0..steps {
         sim.step();
-        peak = peak.max(energy(&sim).total());
         if k % 2000 == 1999 {
             let e = energy(&sim);
             println!(
@@ -62,7 +66,7 @@ fn check() -> bool {
     let a: Anisotropy = anisotropy(&sim.fab, &p, 0.1);
 
     println!(
-        "\n  relaxed energy      {e0:.3} → {e1:.3}   (peak {peak:.3})   settled max|v| {:.4}",
+        "\n  relaxed energy      {e0:.3} → {e1:.3}   settled max|v| {:.4}",
         sim.max_speed()
     );
     println!(
@@ -76,16 +80,15 @@ fn check() -> bool {
         a.course, a.wale, a.ratio
     );
 
-    // Gate criteria.
     let dissipative = e1 <= e0 + 1e-2 && e1.is_finite();
     let settled = sim.max_speed() < 1.0;
-    let curls = c.magnitude() > 0.15 * gauge.radius; // edges leave the plane appreciably
+    let curls = c.magnitude() > 0.15 * gauge.radius;
     let anisotropic = a.ratio > 1.5 && a.course.is_finite() && a.wale.is_finite();
 
     println!();
-    check_line("energy dissipates & patch settles", dissipative && settled);
-    check_line("free edges curl out of plane", curls);
-    check_line("course/wale stiffness is anisotropic", anisotropic);
+    line("energy dissipates & patch settles", dissipative && settled);
+    line("free edges curl out of plane", curls);
+    line("course/wale stiffness is anisotropic", anisotropic);
 
     let ok = dissipative && settled && curls && anisotropic;
     println!(
@@ -99,6 +102,69 @@ fn check() -> bool {
     ok
 }
 
-fn check_line(label: &str, ok: bool) {
+/// Emit the CSV series behind the paper's figures, all real CPU-reference output.
+fn plotdata() -> bool {
+    let dir = "paper/figdata";
+    if let Err(e) = std::fs::create_dir_all(dir) {
+        eprintln!("plotdata: {e}");
+        return false;
+    }
+    let gauge = Gauge::default();
+    let p = Params::default();
+
+    // 1. Relaxation: the pre-stress bending energy dissipating as the patch curls into shape.
+    let mut sim = Sim::new(stockinette(16, 16, gauge), p);
+    let mut s = String::from("step,total,bend,maxv\n");
+    for k in 0..12000 {
+        sim.step();
+        if k % 100 == 0 {
+            let e = energy(&sim);
+            let _ = writeln!(
+                s,
+                "{},{:.4},{:.4},{:.5}",
+                k,
+                e.total(),
+                e.bend,
+                sim.max_speed()
+            );
+        }
+    }
+    let _ = std::fs::write(format!("{dir}/relax.csv"), s);
+
+    // 2. Stress–strain: the anisotropic pull response, course vs wale.
+    let mut s = String::from("strain,course,wale\n");
+    for i in 1..=12 {
+        let strain = i as f32 * 0.02;
+        let a = anisotropy(&sim.fab, &p, strain);
+        let _ = writeln!(
+            s,
+            "{:.3},{:.3},{:.3}",
+            strain,
+            a.course * strain,
+            a.wale * strain
+        );
+    }
+    let _ = std::fs::write(format!("{dir}/stressstrain.csv"), s);
+
+    // 3. Density scaling: CPU cost per step against stitch count.
+    let mut s = String::from("stitches,nodes,contacts,ms_per_step\n");
+    for &sz in &[8usize, 16, 24, 32, 48, 64] {
+        let fab = stockinette(sz, sz, gauge);
+        let (nodes, cont) = (fab.node_count(), fab.contacts.len());
+        let mut sim = Sim::new(fab, p);
+        sim.relax(20);
+        let t0 = std::time::Instant::now();
+        let steps = 100;
+        sim.relax(steps);
+        let ms = t0.elapsed().as_secs_f64() * 1000.0 / steps as f64;
+        let _ = writeln!(s, "{},{},{},{:.4}", sz * sz, nodes, cont, ms);
+    }
+    let _ = std::fs::write(format!("{dir}/scaling.csv"), s);
+
+    println!("wrote relax.csv, stressstrain.csv, scaling.csv to {dir}/");
+    true
+}
+
+fn line(label: &str, ok: bool) {
     println!("  [{}] {label}", if ok { "ok " } else { "OUT" });
 }

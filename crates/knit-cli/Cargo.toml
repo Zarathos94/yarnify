@@ -14,3 +14,9 @@ path = "src/main.rs"
 
 [dependencies]
 knit.workspace = true
+
+# Native only: the "prove it on a real GPU" gate runs the browser's WGSL headless through wgpu and
+# checks it against the CPU reference. This is a heavy build; it is not part of the wasm/browser path.
+wgpu = "22.1"
+pollster = "0.3"
+bytemuck = { version = "1", features = ["derive"] }
