@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/knit",
     "crates/knit-cli",
+    "crates/knit-wasm",
 ]
 
 [workspace.package]
