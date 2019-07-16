@@ -28,7 +28,9 @@ struct Params {
 
 struct Stretch { a: u32, b: u32, rest: f32, _pad: f32, };
 struct Bend { a: u32, b: u32, c: u32, rest_angle: f32, };
-struct Contact { a: u32, b: u32, rest: f32, _pad: f32, };
+// `alive` (1 = interlocked, 0 = released) lets the host unknit a row: releasing a crossing's contact
+// frees the loops that were held through it, so a run ladders down from a pulled loose end.
+struct Contact { a: u32, b: u32, rest: f32, alive: f32, };
 
 @group(0) @binding(0) var<uniform> P: Params;
 // pos: xyz position, w = pin flag (>0.5 means held at `pin` target).
@@ -106,6 +108,7 @@ fn contact_pass(@builtin(global_invocation_id) gid: vec3<u32>) {
   let i = gid.x;
   if (i >= P.n_contact) { return; }
   let c = contact[i];
+  if (c.alive < 0.5) { return; } // released — the loops here are free to slip apart
   let d = pos[c.b].xyz - pos[c.a].xyz;
   let len = length(d);
   if (len < 1e-9 || len >= c.rest) { return; }
@@ -123,7 +126,9 @@ fn integrate(@builtin(global_invocation_id) gid: vec3<u32>) {
   let damp = 1.0 / (1.0 + P.damping * P.dt);
   var v = (vel[i].xyz + f * P.inv_mass * P.dt) * damp;
   var x = pos[i].xyz + v * P.dt;
-  if (pos[i].w > 0.5) {
+  // Pins live in the pin buffer (w = flag) so the host can grip a node without touching the
+  // evolving position buffer — this is how grab-and-pull and unknitting drive the fabric.
+  if (pin[i].w > 0.5) {
     x = pin[i].xyz;
     v = vec3<f32>(0.0);
   }
