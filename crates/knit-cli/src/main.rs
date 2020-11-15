@@ -131,20 +131,17 @@ fn plotdata() -> bool {
     }
     let _ = std::fs::write(format!("{dir}/relax.csv"), s);
 
-    // 2. Stress–strain: the anisotropic pull response, course vs wale.
-    let mut s = String::from("strain,course,wale\n");
-    for i in 1..=12 {
-        let strain = i as f32 * 0.02;
-        let a = anisotropy(&sim.fab, &p, strain);
-        let _ = writeln!(
-            s,
-            "{:.3},{:.3},{:.3}",
-            strain,
-            a.course * strain,
-            a.wale * strain
-        );
-    }
-    let _ = std::fs::write(format!("{dir}/stressstrain.csv"), s);
+    // 2. Anisotropy: the settled course/wale directional stiffness. Each direction grips two opposite
+    // edges of a fully relaxed patch, pulls them apart by a fixed strain, relaxes to equilibrium, and
+    // reads the reaction resisting the pull. The ratio of the two is the knit signature the gate
+    // certifies; a strain *sweep* is not reported because at these strains the reaction is dominated
+    // by the curl pre-stress, which is common to both directions and cancels in the ratio but swamps
+    // any single direction's trend — so the honest, robust datum is the pair at one strain.
+    let a = anisotropy(&sim.fab, &p, 0.10);
+    let mut s = String::from("direction,stiffness\n");
+    let _ = writeln!(s, "course,{:.2}", a.course);
+    let _ = writeln!(s, "wale,{:.2}", a.wale);
+    let _ = std::fs::write(format!("{dir}/anisotropy.csv"), s);
 
     // 3. Density scaling: CPU cost per step against stitch count.
     let mut s = String::from("stitches,nodes,contacts,ms_per_step\n");
@@ -161,7 +158,7 @@ fn plotdata() -> bool {
     }
     let _ = std::fs::write(format!("{dir}/scaling.csv"), s);
 
-    println!("wrote relax.csv, stressstrain.csv, scaling.csv to {dir}/");
+    println!("wrote relax.csv, anisotropy.csv, scaling.csv to {dir}/");
     true
 }
 
