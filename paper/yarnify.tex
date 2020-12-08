@@ -1,0 +1,1018 @@
+\documentclass[11pt]{article}
+
+% --- Layout and typography ------------------------------------------------
+\usepackage[a4paper,margin=1in]{geometry}
+\usepackage{microtype}                 % better justification, far fewer overfull lines
+\usepackage[nobottomtitles*]{titlesec} % never strand a section heading at the foot of a page
+\renewcommand{\bottomtitlespace}{0.24\textheight}
+\usepackage{amsmath,amssymb,bm}
+\usepackage{booktabs}
+\usepackage{siunitx}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,backgrounds,calc,decorations.pathmorphing}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+\usepackage{enumitem}
+\usepackage{needspace}
+\usepackage{etoolbox}
+\usepackage[hidelinks]{hyperref}
+\usepackage{xcolor}
+\definecolor{yarnA}{RGB}{224,151,95}   % wool
+\definecolor{yarnB}{RGB}{176,110,64}   % darker ply
+\definecolor{plotA}{RGB}{40,90,170}
+\definecolor{plotB}{RGB}{200,90,40}
+
+% Prefer whitespace at the foot of a page to stretched or broken paragraphs.
+\raggedbottom
+\widowpenalty=10000
+\clubpenalty=10000
+\displaywidowpenalty=10000
+\setlist[itemize]{itemsep=3pt,topsep=4pt,parsep=0pt}
+\setlist[enumerate]{itemsep=3pt,topsep=4pt,parsep=0pt}
+
+% Never strand a heading with only a line or two of its content before a page break.
+\pretocmd{\section}{\needspace{12\baselineskip}}{}{}
+\pretocmd{\subsection}{\needspace{6\baselineskip}}{}{}
+\pretocmd{\paragraph}{\needspace{4\baselineskip}}{}{}
+
+% Shrink a box to the text width only if it would otherwise overflow; never enlarge it.
+\newcommand{\fitwidth}[1]{\resizebox{\ifdim\width>\linewidth\linewidth\else\width\fi}{!}{#1}}
+
+% --- Notation -------------------------------------------------------------
+\newcommand{\R}{\mathbb{R}}
+\newcommand{\bx}{\mathbf{x}}
+\newcommand{\bv}{\mathbf{v}}
+\newcommand{\bff}{\mathbf{f}}
+\newcommand{\bt}{\mathbf{t}}
+\newcommand{\bu}{\mathbf{u}}
+\newcommand{\bw}{\mathbf{w}}
+\newcommand{\bd}{\mathbf{d}}
+\newcommand{\bg}{\mathbf{g}}
+\newcommand{\bn}{\mathbf{n}}
+\newcommand{\be}{\mathbf{e}}
+\newcommand{\br}{\mathbf{r}}
+\newcommand{\bJ}{\mathbf{J}}
+\newcommand{\bM}{\mathbf{M}}
+\newcommand{\bI}{\mathbf{I}}
+\newcommand{\bzero}{\mathbf{0}}
+\newcommand{\yc}[1]{\mathbf{x}_{#1}}
+\DeclareMathOperator{\diag}{diag}
+\newcommand{\norm}[1]{\left\lVert #1 \right\rVert}
+\newcommand{\abs}[1]{\left\lvert #1 \right\rvert}
+\newcommand{\ip}[2]{\left\langle #1,\, #2 \right\rangle}
+
+\title{\textbf{Yarn-Level Simulation of Knitted Fabric in the Browser:\\[3pt]
+Persistent Contacts, Discrete-Rod Bending, and a\\[2pt]
+Behavioural Validation Gate on the GPU}}
+\author{Irfan Šarić}
+\date{December 2020}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+\noindent
+A knitted fabric is not a sheet. It is a single strand of yarn drawn into tens of thousands of
+interlocking loops, and the mechanical behaviour that makes knitwear recognisable---the curl of a
+cut edge, the wildly different stretch along a row versus up a column, the way a snag travels and a
+dropped stitch ladders---emerges from how those loops press and slide against one another, not from
+any surface. We describe \emph{yarnify}, a yarn-level knit simulator that models the fabric as one
+continuous polyline threaded through precomputed \emph{persistent contacts} at every stitch crossing,
+gives it axial stretch, discrete elastic-rod bending about a rest curvature, one-sided contact
+repulsion, and velocity-filter Coulomb friction, and integrates it with a damped symplectic step.
+The entire solver is expressed once as a set of forces that are the gradient of a single potential---%
+verified term by term against finite differences---and runs on the GPU through WebGPU compute
+shaders, with per-contact forces scattered into shared nodes by fixed-point integer atomics so that
+contact at knit density parallelises without a race. The yarn is drawn as an instanced swept tube so
+the fabric reads as rounded strands rather than lines.
+
+The contribution we most want to defend is not that it renders: it is that the mechanics are
+\emph{right}, and that this is proven rather than asserted. A behavioural gate relaxes a free
+stockinette patch and measures the two signatures a normal-mapped triangle sheet cannot fake---its
+free edges curl out of plane, and its in-plane stiffness is strongly anisotropic between the course
+and wale directions---while checking that the relaxation dissipates energy rather than exploding. On
+a \num{256}-stitch patch (\num{2048} nodes, \num{480} interlock contacts) the bending-dominated
+energy falls monotonically from \num{866} to \num{3.1} units and the measured course/wale stiffness
+ratio is $\times 9.1$, an order of magnitude from the near-isotropy of a sheet. The same WGSL compute
+shader that runs in the browser is executed headless through a native \texttt{wgpu} harness and
+matches the CPU reference to the fixed-point quantum (force error \num{1.0e-3}, trajectory error
+\SI{3.7e-3}{\milli\meter} over \num{120} steps), and the yarn render shader is rasterised on the same
+GPU to confirm the visual path draws. We report the model, its discretisation and stability, the GPU
+parallelisation, the validation gate and its measured numbers, near-linear cost scaling to
+\num{32768} nodes, and an honest account of what the method does and does not reproduce---edge curl
+and anisotropy magnitude yes, the opposed sign of course versus wale roll no---together with the
+limits of unravelling under a persistent-contact model.
+\end{abstract}
+
+\section{Introduction}
+
+Cloth simulation in interactive graphics has, for two decades, overwhelmingly meant a triangle mesh:
+a thin elastic surface with stretch and bending energies, collided against the body and itself, and
+dressed at render time with a normal or displacement map that \emph{depicts} yarn without simulating
+it. For woven and especially for \emph{knitted} fabric this is a convenient fiction. Knit is
+constructed, not woven: a single continuous strand is pulled through itself in a lattice of slip
+knots, and every mechanical property that distinguishes a jersey from a bedsheet is a consequence of
+that construction. A knitted swatch cut from a larger piece \emph{curls}---the top and bottom edges
+roll one way and the side edges the other---because the loops store bending energy that the free
+boundary is no longer constrained to balance. A knit stretches several times more along a row (the
+\emph{course}) than up a column (the \emph{wale}) because pulling along the course unbends loops that
+are free to straighten, while pulling up the wale loads the yarn nearly in tension. Snag a jersey and
+the disturbance travels along the yarn; drop a stitch and it \emph{ladders} down a wale as the loops
+below lose the neighbour that held them closed. None of these behaviours live on a surface. They live
+in the yarn and in the contacts between loops.
+
+Simulating the yarn directly---every loop, every crossing, the friction and the sliding---was shown
+to be possible and worthwhile by Kaldor, James and Marschner~\cite{kaldor2008}, whose yarn-level
+model reproduced the drape and stretch of real garments by treating the yarn as an inextensible rod
+and every yarn-yarn crossing as a stiff penalty contact with velocity-filter friction. The method is
+faithful and expensive: contact detection between tens of thousands of yarn segments dominates the
+cost, and a single garment relaxed overnight. Cirio, L\'opez-Moreno and Otaduy~\cite{cirio2014,%
+cirio2017} made the key move that turns this from an offline curiosity into something tractable at
+scale: because the topology of a knit is \emph{known}---we built it, we know exactly which loop
+passes through which---the crossings need not be discovered by collision detection at all. Each
+crossing is instead a \emph{persistent contact} with its own sliding coordinate along the yarn, and
+the simulation reduces to a system of one-dimensional yarns coupled at a fixed, precomputed set of
+contact points. Yuksel, Kaldor, James and Marschner~\cite{yuksel2012} supplied the other half: a
+\emph{stitch mesh} in which each face is one stitch of a known type, giving a direct, editable
+generator for the loop topology and the initial yarn geometry.
+
+This paper takes those three ideas---persistent precomputed contacts, discrete elastic-rod bending,
+and stitch-mesh topology---and does three things with them. First, it assembles them into a compact,
+self-contained model whose \emph{entire} force law is the analytic gradient of a single scalar
+potential, so that correctness of the forces is not argued but checked term by term against a finite
+difference. Second, it pushes the whole solver onto the GPU through WebGPU compute shaders, using
+fixed-point integer atomics to scatter each contact's force into the two nodes it couples without a
+data race---the one trick that makes contact at knit density data-parallel---so that the simulation
+runs, to our knowledge for the first time, entirely in a web browser with no native plugin. Third,
+and most importantly, it subjects the result to a \emph{behavioural} acceptance test. A knit
+simulator that merely draws tubes is a puppet. The test that it is genuinely \emph{knit} is that a
+relaxed free patch reproduces the mechanics real knit has and a textured sheet cannot: it curls at
+its free edges, and its stiffness is strongly anisotropic between course and wale. We make that test
+the gate: \texttt{check} relaxes a patch and asserts curl, anisotropy, and bounded energy;
+\texttt{gpucheck} runs the exact browser shader headless and asserts it reproduces the CPU reference
+to tolerance; green there, or the build is not done.
+
+\paragraph{Contributions.} Concretely, this work offers:
+\begin{itemize}
+  \item A yarn-level stockinette model---serpentine loop topology from a stitch cell, discrete
+  elastic-rod bending about a rest curvature, one-sided contact repulsion at precomputed crossings,
+  and velocity-filter Coulomb friction---whose conservative forces are the exact gradient of a single
+  potential and are verified against finite differences (\S\ref{sec:model}--\S\ref{sec:contacts}).
+  \item A GPU realisation in WebGPU/WGSL compute in which per-contact and per-element forces scatter
+  into shared nodes through fixed-point integer atomics, integration is a second pass, and the yarn
+  is drawn as an instanced swept tube (\S\ref{sec:gpu}--\S\ref{sec:render}).
+  \item A behavioural validation gate that measures edge curl and course/wale anisotropy on a relaxed
+  patch, confirms energy dissipation, and checks the browser shader against the CPU reference on real
+  silicon; with the measured numbers reported in full (\S\ref{sec:gate}--\S\ref{sec:results}).
+  \item An honest account of the model's reach: which knit signatures it reproduces (edge curl,
+  anisotropy magnitude, snagging, ladder-from-a-loose-end) and which it does not (the opposed sign of
+  course versus wale curl, and fully general topological unravelling), with the reasons
+  (\S\ref{sec:limitations}).
+\end{itemize}
+
+\paragraph{A note on the target.} The browser is a deliberate constraint, not an afterthought. WebGPU
+exposes compute shaders and storage buffers with atomics---enough to run the whole solver on the
+GPU---but under tighter limits than a native context and with no escape hatch to CPU. Meeting knit
+density under those limits forces the parallelisation to be honest: there is no serial contact-solve
+to fall back on. Throughout, the native \texttt{wgpu} harness runs the identical WGSL so that ``works
+on the GPU'' is demonstrated on hardware rather than hoped for.
+
+\section{Related Work}
+\label{sec:related}
+
+\paragraph{Yarn-level cloth.} The direct simulation of cloth as interacting yarns begins in earnest
+with Kaldor, James and Marschner~\cite{kaldor2008}, who modelled each yarn as an inextensible
+Cosserat-like rod and resolved yarn-yarn contact with stiff penalty forces and a velocity filter for
+friction, reproducing for the first time the characteristic large-scale stretch and drape of knitted
+garments from purely local yarn mechanics. Their follow-up~\cite{kaldor2010} accelerated the contact
+computation by reusing coherence between frames, but the cost of \emph{finding} contacts between tens
+of thousands of moving segments remained the dominant expense. The conceptual leap that removes that
+cost is due to Cirio et al.~\cite{cirio2014,cirio2015,cirio2017}: for a fabric of known construction
+the yarn crossings are fixed and enumerable, so each is represented once as a \emph{persistent
+contact} carrying a Lagrangian sliding coordinate that lets yarn feed through the crossing. Contact
+detection disappears; the model becomes a sparse graph of one-dimensional yarns coupled at a static
+set of points, and scales to hundreds of thousands of loops. yarnify adopts precisely this persistent,
+precomputed-contact view, in the penalty (rather than constraint) form, because penalty contact maps
+cleanly onto an atomic force scatter on the GPU.
+
+\paragraph{Stitch meshes and knit topology.} Generating the loop graph is itself a problem. Yuksel et
+al.~\cite{yuksel2012} introduced the \emph{stitch mesh}, a coarse mesh whose every face is a single
+stitch of a chosen type (knit, purl, and so on) with edges labelled \emph{course} or \emph{wale}, and
+showed how to relax the resulting yarn curves into a plausible rest shape. Wu et al.~\cite{wu2018}
+and Leaf et al.~\cite{leaf2018} extended stitch meshes to arbitrary surfaces and to machine-knittable
+structure. yarnify uses the simplest useful special case---a regular grid of stockinette cells with a
+serpentine yarn path---which is enough to exhibit curl and anisotropy and keeps the topology
+generator small and testable.
+
+\paragraph{Elastic rods.} The bending model for the yarn is the discrete elastic rod. Bergou et
+al.~\cite{bergou2008,bergou2010} formulated discrete rods with a curvature-binormal bending energy
+and a discrete notion of twist, giving the standard modern treatment of one-dimensional elastica in
+graphics; Spillmann and Teschner's CoRdE~\cite{spillmann2007} is a contemporaneous alternative.
+yarnify uses a reduced form: a bending energy quadratic in the turning angle between consecutive yarn
+segments about a nonzero \emph{rest} angle, which is all that a centreline (twist-free) yarn model
+needs and which yields a compact analytic force we can verify against finite differences.
+
+\paragraph{Homogenised and hybrid models.} Because full yarn-level simulation is costly, a line of
+work replaces it at run time with a surface whose constitutive behaviour is \emph{fitted} to yarn-level
+experiments. Sperl et al.~\cite{sperl2020} homogenise yarn-level mechanics into an anisotropic
+thin-shell material; Casafranca et al.~\cite{casafranca2020} mix yarns and triangles, keeping yarns
+only where their behaviour matters. These methods are the pragmatic choice when the goal is a fast
+garment and not the yarn itself; they are complementary to, and in a sense the opposite of, the goal
+here, which is to keep the yarn.
+
+\paragraph{The physics of the knit.} That stockinette curls and is anisotropic is not folklore but
+measured mechanics. Poincloux, Adda-Bedia and Lechenault~\cite{poincloux2018} characterise the
+force-extension response and the geometry of a single-yarn stockinette fabric and tie its remarkable
+extensibility to the reconfiguration of loops rather than the stretching of yarn---exactly the
+mechanism that makes the course far softer than the wale. We take their qualitative signatures (edge
+curl, strong course/wale anisotropy driven by loop reconfiguration) as the behavioural targets the
+gate must reproduce.
+
+\paragraph{Cloth contact and friction.} The velocity-filter friction we use for yarn-yarn sliding
+follows Bridson et al.~\cite{bridson2002} and the implicit-integration tradition of Baraff and
+Witkin~\cite{baraff1998}; the one-sided penalty repulsion is standard. For the GPU scatter, the
+fixed-point atomic accumulation of forces into shared nodes is the same device used in particle- and
+grid-based GPU solvers such as MLS-MPM~\cite{hu2018} to make many-to-one writes deterministic and
+race-free, applied here to yarn contacts.
+
+\paragraph{In-browser simulation.} Running physics in the browser on the GPU became possible with
+WebGPU's compute shaders and storage buffers. To our knowledge no prior system runs \emph{yarn-level}
+knit in a browser; the closest relatives are WebGL cloth demos on triangle meshes, which do not
+simulate yarn, and native yarn-level systems~\cite{kaldor2008,cirio2017}, which do not run without a
+plugin. yarnify occupies the gap.
+
+\section{Notation and Yarn Kinematics}
+\label{sec:notation}
+
+The fabric is one yarn, discretised as an ordered list of nodes $\yc{0},\yc{1},\dots,\yc{N-1}$ with
+$\yc{i}\in\R^3$. Consecutive nodes are joined by yarn \emph{segments}; the segment from $\yc{i}$ to
+$\yc{i+1}$ has vector, length and unit tangent
+\begin{equation}
+  \bd_i = \yc{i+1}-\yc{i}, \qquad \ell_i = \norm{\bd_i}, \qquad \bt_i = \bd_i/\ell_i .
+\end{equation}
+Each node carries a velocity $\bv_i\in\R^3$ and a fixed mass $m$; the diagonal mass matrix is
+$\bM = m\,\bI_{3N}$. The dynamic state is $(\bx,\bv)$ with $\bx=(\yc{0},\dots,\yc{N-1})$.
+
+Two families of structured edge sets are defined on the node list. \emph{Course} edges run along a
+row of stitches (the direction of knitting); \emph{wale} edges run up a column, from a loop to the
+loop it was pulled through. The topology generator (\S\ref{sec:topology}) emits, for each pair of
+adjacent segments along the yarn, a \emph{bending} triple $(a,b,c)$ of node indices, and for each
+stitch crossing a \emph{contact} pair $(a,b)$ of nodes that are held approximately one yarn diameter
+apart. We write $\mathcal{S}$ for the set of stretch springs (one per segment), $\mathcal{B}$ for the
+set of bending triples, and $\mathcal{C}$ for the set of persistent contacts.
+
+The total force on the system is the negative gradient of a scalar potential,
+\begin{equation}
+  \bff(\bx) \;=\; -\nabla_{\bx}\,U(\bx), \qquad
+  U(\bx) \;=\; U_{\mathrm{stretch}} + U_{\mathrm{bend}} + U_{\mathrm{contact}} + U_{\mathrm{grav}},
+  \label{eq:potential}
+\end{equation}
+so that every conservative term contributes both an energy (used by the gate to certify
+dissipation) and a force (used by the integrator), and the two are guaranteed consistent because the
+force is literally the coded derivative of the energy. Friction, the one non-conservative effect, is
+applied as a velocity filter in the integrator (\S\ref{sec:contacts}) rather than as a term of $U$.
+The following three sections define the terms of \eqref{eq:potential} and their gradients.
+
+\section{Stitch-Mesh Topology and Stockinette Generation}
+\label{sec:topology}
+
+A stockinette fabric is built from one \emph{stitch cell} tiled over a $W\times H$ grid. The cell is
+a single loop of yarn: it rises from the row below, arches over into a rounded head, and descends
+again, and the head of each loop is pulled through the head of the loop directly below it, which is
+what locks the fabric together. We discretise one loop into $\text{SEG}=8$ nodes whose rest positions
+trace that arch. Writing $s\in\{0,\dots,7\}$ for the node index within a loop at grid column $c$ and
+row $\rho$, the rest position is
+\begin{equation}
+  \yc{}(c,\rho,s) \;=\; \big(c\,w_s + \phi_\rho,\;\; \rho\,h_s + a_s,\;\; z_s\big),
+\end{equation}
+where $w_s\!=\!5$ and $h_s\!=\!4.2$ set the stitch width and height (in yarn-radius-scaled model
+units, radius $r=0.9$), $a_s$ lifts the arch by up to the loop height $h_{\text{loop}}=4.8$, and the
+out-of-plane profile $z_s$ follows a raised-cosine: the head node is pushed toward the technical face
+by $z_{\text{head}}=1.6$ and the two foot nodes are pushed toward the back, so that consecutive rows
+genuinely interlock in depth rather than lying in a plane. The offset $\phi_\rho$ implements the
+\emph{serpentine} path: the yarn is one strand, so even rows are laid left-to-right and odd rows
+right-to-left, and the last node of a row connects directly to the first node of the next. The result
+is a single open polyline of $N = W\,H\,\text{SEG}$ nodes with two free ends---the cast-on and the
+bind-off---which are exactly the ends a user grabs to unravel.
+
+\begin{figure}[t]
+  \centering
+  \fitwidth{%
+  \begin{tikzpicture}[
+      yarn/.style={line width=2.4pt, yarnA, line cap=round, line join=round},
+      lab/.style={font=\footnotesize},
+      ax/.style={-{Stealth[length=2.6mm]}, line width=0.9pt, gray!70!black}]
+    % One knit loop (omega-shaped) centred at (#1,#2): a rounded head with two feet that curl
+    % inward to clasp the head of the loop in the row below.
+    \newcommand{\stitch}[2]{%
+      \draw[yarn] (#1-0.62,#2-0.62)
+        .. controls (#1-0.80,#2+0.05) and (#1-0.58,#2+0.72) .. (#1,#2+0.72)
+        .. controls (#1+0.58,#2+0.72) and (#1+0.80,#2+0.05) .. (#1+0.62,#2-0.62);
+      % feet curl inward and down to embrace the head below
+      \draw[yarn] (#1-0.62,#2-0.62) .. controls (#1-0.42,#2-0.92) and (#1-0.10,#2-0.92) .. (#1-0.04,#2-0.60);
+      \draw[yarn] (#1+0.62,#2-0.62) .. controls (#1+0.42,#2-0.92) and (#1+0.10,#2-0.92) .. (#1+0.04,#2-0.60);
+    }
+    % three rows x three columns; draw lower rows first so upper feet overlap lower heads
+    \foreach \r in {0,1,2} {
+      \foreach \c in {0,1,2} {
+        \pgfmathsetmacro\x{\c*1.30}
+        \pgfmathsetmacro\y{\r*1.30}
+        \stitch{\x}{\y}
+      }
+    }
+    % highlight one persistent contact: an upper loop's foot clasping the head of the loop below
+    \fill[red!75!black] (1.30,1.34) circle (2.3pt);
+    \node[lab, red!55!black, right=6pt] at (2.15,1.55) {persistent contact};
+    \draw[red!55!black, line width=0.6pt] (1.34,1.40) -- (2.12,1.55);
+    % course / wale axes
+    \draw[ax] (-1.15,-1.15) -- (0.25,-1.15) node[lab, below, midway] {course};
+    \draw[ax] (-1.15,-1.15) -- (-1.15,0.25) node[lab, left, midway] {wale};
+    % yarn loose-end marker at the cast-on corner
+    \fill[black] (-0.66,2.72) circle (1.7pt);
+    \node[lab, above] at (-0.55,2.80) {loose end};
+  \end{tikzpicture}}
+  \caption{Stockinette topology. The fabric is one continuous yarn (serpentine: rows alternate
+  direction) drawn into interlocking loops. \emph{Course} edges run along a row, \emph{wale} edges up
+  a column from a loop to the one it was pulled through. At every crossing the head of the lower loop
+  is held against the loop above by a \emph{persistent contact} (red)---a precomputed pair, so no
+  runtime collision detection is needed. Pulling a loose end feeds yarn through these contacts.}
+  \label{fig:topology}
+\end{figure}
+
+From this node list the generator emits the three structured sets of \eqref{eq:potential}:
+\begin{itemize}
+  \item \textbf{Stretch springs} $\mathcal{S}$: one per yarn segment $(\,i,i{+}1\,)$ along the
+  polyline, with rest length the segment's initial length.
+  \item \textbf{Bending triples} $\mathcal{B}$: one per interior node, the triple $(i{-}1,i,i{+}1)$
+  of consecutive nodes, with a rest turning angle read from the initial geometry so that the loop
+  \emph{wants} to keep its arch.
+  \item \textbf{Persistent contacts} $\mathcal{C}$: for each of the $W(H{-}1)$ inter-row crossings,
+  the head node of a loop and the two foot nodes of the loop above it that clasp it, giving
+  $2W(H{-}1)$ contact pairs. A $16\times16$ patch therefore has $N=2048$ nodes and
+  $\abs{\mathcal{C}}=480$ contacts.
+\end{itemize}
+The boundary nodes---those on the four edges of the grid---are flagged, because the curl metric
+(\S\ref{sec:gate}) reads their out-of-plane deflection against the interior mid-surface. Course and
+wale directions are recorded as unit vectors so the anisotropy probe knows which way to pull. The
+whole generator is a few hundred lines of pure code with unit tests asserting the node, spring, and
+contact counts and that each loop's head indeed reaches into the row above; it is the single source
+of truth shared, through WebAssembly, by the browser demo and, natively, by the validation gate, so
+both build the \emph{same} fabric.
+
+\section{The Yarn Model: Stretch and Bending}
+\label{sec:model}
+
+\paragraph{Axial stretch.} Each segment resists changing length with a Hookean spring. For a spring
+$(a,b)\in\mathcal{S}$ with rest length $\ell_0$, current vector $\bd=\yc{b}-\yc{a}$ and length
+$\ell=\norm{\bd}$,
+\begin{equation}
+  U_{\mathrm{stretch}} = \tfrac12 k_s (\ell-\ell_0)^2, \qquad
+  \bff_a = k_s(\ell-\ell_0)\,\frac{\bd}{\ell}, \qquad \bff_b = -\bff_a,
+\end{equation}
+with stiffness $k_s=800$. Real spun yarn is nearly inextensible; a stiff spring is the penalty
+approximation of that constraint, kept just soft enough that an explicit integrator remains stable at
+the chosen step (\S\ref{sec:integration}). Because the fabric's macroscopic stretch comes from loops
+\emph{unbending}, not from yarn elongating, the exact value of $k_s$ has little effect on the
+large-scale response as long as it is large---a point the anisotropy result depends on.
+
+\paragraph{Bending about a rest curvature.} The yarn's shape memory---its insistence on holding the
+loop's arch---is a bending energy on each consecutive pair of segments. Let a bending triple
+$(a,b,c)\in\mathcal{B}$ have incoming and outgoing segment vectors $\bd_0=\yc{b}-\yc{a}$,
+$\bd_1=\yc{c}-\yc{b}$ with lengths $\ell_0,\ell_1$ and unit tangents $\bu=\bd_0/\ell_0$,
+$\bv=\bd_1/\ell_1$. The turning angle is $\theta=\arccos(s)$ with $s=\bu\!\cdot\!\bv$ clamped to
+$[-1,1]$, and the energy penalises departure from a \emph{rest} angle $\theta_0$ scaled by a
+pre-stress factor $\kappa\in[0,1]$:
+\begin{equation}
+  U_{\mathrm{bend}} = \tfrac12 k_b\,(\theta-\kappa\,\theta_0)^2 ,
+  \qquad k_b = 6,\;\; \kappa = 0.55 .
+  \label{eq:bend-energy}
+\end{equation}
+The pre-stress factor $\kappa$ (the \texttt{rest\_curl} parameter) is the mechanism behind curl: the
+yarn is assembled with turning angle $\theta_0$ but only \emph{wants} the fraction $\kappa\theta_0$,
+so the fabric carries a stored bending moment everywhere, and where a free edge cannot balance it the
+patch rolls out of plane. Setting $\kappa=1$ (the yarn wants exactly its assembled shape) gives a
+flat, dead patch; $\kappa=0.55$ gives the lively curl of real jersey.
+
+The force is the analytic gradient of \eqref{eq:bend-energy}. With $\sin\theta=\sqrt{1-s^2}$, the
+gradient of the angle with respect to the three nodes is
+\begin{align}
+  \nabla_{a}\theta &= -\frac{1}{\ell_0}\,(\bv-s\,\bu), &
+  \nabla_{c}\theta &= \phantom{-}\frac{1}{\ell_1}\,(\bu-s\,\bv), &
+  \nabla_{b}\theta &= -(\nabla_a\theta+\nabla_c\theta),
+  \label{eq:angle-grad}
+\end{align}
+and the bending force on each node is $\bff_\bullet = -k_b(\theta-\kappa\theta_0)\,\nabla_\bullet\theta$,
+i.e. a shared scalar coefficient $c_\theta = k_b(\theta-\kappa\theta_0)/\sin\theta$ times the
+raw direction vectors $(\bv-s\bu)/\ell_0$ and $(\bu-s\bv)/\ell_1$. The $1/\sin\theta$ is guarded: when
+$\sin\theta<10^{-4}$ (a straight joint, where the direction of bending is undefined) the term is
+skipped, which is correct because the energy is flat there to first order. Appendix~\ref{app:bend}
+derives \eqref{eq:angle-grad} and confirms it is the gradient the code computes.
+
+\paragraph{Gravity.} An optional uniform field contributes $U_{\mathrm{grav}}=\sum_i m\,g\,y_i$ and a
+constant force $-m g\,\hat{\mathbf y}$ per node; it is off for the mechanics gate (so the relaxed
+shape is due to the yarn alone) and on for the interactive drape.
+
+\paragraph{Verification.} Because $\bff=-\nabla U$ is asserted in code, it is testable. The core ships
+a test that perturbs a small patch to a random configuration, evaluates the coded force and the
+finite-difference gradient $-\big(U(\bx+\varepsilon\be_k)-U(\bx-\varepsilon\be_k)\big)/2\varepsilon$
+of the coded energy for every degree of freedom $k$, and asserts they agree to a tight tolerance.
+This catches a wrong sign or a dropped term in any of stretch, bending, or contact immediately, and
+is the reason the GPU port could be checked so sharply (\S\ref{sec:gpu}): the CPU reference it is
+checked against is itself gradient-consistent.
+
+\section{Persistent Contacts, Sliding, and Friction}
+\label{sec:contacts}
+
+\paragraph{One-sided contact repulsion.} At each precomputed crossing $(a,b)\in\mathcal{C}$ the two
+nodes must not approach closer than a contact distance $d_c$ (about one yarn diameter). The repulsion
+is a one-sided spring, active only in compression:
+\begin{equation}
+  U_{\mathrm{contact}} =
+    \begin{cases}
+      \tfrac12 k_c\,(d_c-\ell)^2, & \ell < d_c,\\[2pt]
+      0, & \ell \ge d_c,
+    \end{cases}
+  \qquad
+  \bff_a = -k_c\,(d_c-\ell)\,\frac{\bd}{\ell}\ \ (\ell<d_c),\quad \bff_b=-\bff_a,
+\end{equation}
+with $\bd=\yc{b}-\yc{a}$, $\ell=\norm{\bd}$, and $k_c=250$. Because the contacts are enumerated once
+from the topology and never searched for, this is the whole of collision handling: there is no
+broad phase, no bounding-volume hierarchy, no per-frame proximity query. It is what makes the cost
+per step depend only on the fixed counts $\abs{\mathcal{S}},\abs{\mathcal{B}},\abs{\mathcal{C}}$ and
+therefore what makes the method GPU-friendly (\S\ref{sec:gpu}).
+
+\paragraph{The sliding view and its penalty realisation.} In the Cirio persistent-contact
+model~\cite{cirio2014} each contact additionally carries a Lagrangian coordinate $u$ measuring how
+far the yarn has fed \emph{through} the crossing, and the crossing slides along the yarn as the fabric
+is pulled. yarnify realises the same behaviour without an explicit per-contact sliding degree of
+freedom: because the yarn is one polyline with soft stretch springs, feeding is expressed directly as
+motion of the nodes along the strand, and the contact---anchored to node \emph{indices}, not to
+arc-length positions---moves with them. Grabbing and pulling a loop therefore redistributes yarn
+through neighbouring crossings exactly as sliding would, at the cost of one extra approximation
+(the crossing is pinned to the nearest node rather than to a continuous arc-length), which is
+acceptable at eight nodes per loop and buys a much simpler GPU kernel.
+
+\paragraph{Coulomb friction as a velocity filter.} Friction between yarns is what makes a knit hold
+its deformed shape after a snag rather than springing back, and what resists the feeding that would
+otherwise let it unravel freely. Following Bridson et al.~\cite{bridson2002}, we apply it as a
+post-step velocity filter rather than a force. After the integrator produces a candidate velocity,
+for each contact in compression the relative velocity of its two nodes is split into a normal
+component (along $\bd$) and a tangential component; the tangential component is damped by a factor
+tied to the friction coefficient $\mu=0.3$, bounded by the normal impulse in the Coulomb sense (a
+node never has friction reverse its slide, only arrest it). This is dissipative by construction---it
+can only remove tangential kinetic energy---so it strengthens rather than threatens the stability
+argument of \S\ref{sec:integration}, and it is applied identically on the CPU and the GPU.
+
+\paragraph{Releasing a contact to unravel.} Each contact carries an \texttt{alive} flag. Setting it
+to zero removes the crossing from the contact pass, freeing the loops it held. Sweeping the flag off
+from a pulled loose end---releasing crossings in yarn order as the end is dragged away---makes a run
+ladder down a wale and the row unknit stitch by stitch, which is the achievable slice of
+``unravelling'' the interactive demo exposes (its limits are discussed in \S\ref{sec:limitations}).
+
+\section{Time Integration and Stability}
+\label{sec:integration}
+
+The state is advanced by a damped semi-implicit (symplectic) Euler step. Per node, with force
+$\bff_i$ accumulated from all three potentials plus gravity, mass $m$, step $h$ and a viscous damping
+rate $\beta=6$:
+\begin{equation}
+  \bv_i \leftarrow \frac{1}{1+\beta h}\Big(\bv_i + \frac{h}{m}\,\bff_i\Big), \qquad
+  \yc{i} \leftarrow \yc{i} + h\,\bv_i .
+  \label{eq:integrate}
+\end{equation}
+The damping is applied implicitly---dividing by $(1+\beta h)$ rather than subtracting $\beta h\bv$---so
+it is unconditionally stable in the damping term and cannot itself inject energy however large
+$\beta$ is. Pinned nodes (a grabbed loop, a held loose end, or an anchored edge in the anisotropy
+probe) overwrite $\yc{i}$ with their target and zero their velocity after the update, so a constraint
+is a hard set, not a stiff spring.
+
+Explicit integration of a stiff spring is stable only if the step resolves the fastest oscillation,
+$h < 2/\omega_{\max}$ with $\omega_{\max}=\sqrt{k_{\max}/m}$ for the stiffest element. With
+$k_s=800$ and $m=5\times10^{-3}$ the stretch springs give $\omega\approx 400\,\text{s}^{-1}$, so a
+raw stability bound near $h\lesssim 5\times10^{-3}\,$s; we run at $h=1/1500\approx 6.7\times10^{-4}\,$s,
+comfortably inside it ($\omega h\approx 0.27$), and the implicit damping widens the margin further.
+The browser takes several such sub-steps per displayed frame so that the interaction feels immediate
+while each sub-step stays inside the stability region. That the scheme is genuinely dissipative---not
+merely non-divergent---is not argued but measured: \S\ref{sec:results} shows the total energy of a
+free patch falling monotonically over twelve thousand steps.
+
+\section{GPU Parallelisation}
+\label{sec:gpu}
+
+The solver is data-parallel over three kinds of element and one kind of node, and maps onto five
+WebGPU compute passes over storage buffers (Algorithm~\ref{alg:step}). Positions, velocities, the
+stretch/bend/contact tables, and a pin buffer live in GPU memory; the CPU only uploads the small
+parameter block and drives the camera.
+
+\begin{algorithm}[t]
+\caption{One simulation sub-step on the GPU (all passes over storage buffers).}
+\label{alg:step}
+\begin{algorithmic}[1]
+\State \textbf{clear\_force}: zero the $3N$ fixed-point force accumulators, one thread per component.
+\State \textbf{stretch\_pass}: one thread per spring; compute $\bff$, \Call{atomicAdd}{} it into nodes
+       $a$ ($+\bff$) and $b$ ($-\bff$).
+\State \textbf{bend\_pass}: one thread per bending triple; compute the three node forces from
+       \eqref{eq:angle-grad}, \Call{atomicAdd}{} each.
+\State \textbf{contact\_pass}: one thread per contact; if \texttt{alive} and $\ell<d_c$, scatter the
+       one-sided repulsion into $a$ and $b$.
+\State \textbf{integrate}: one thread per node; read the accumulated force, add gravity, apply the
+       damped symplectic update \eqref{eq:integrate}, then the velocity-filter friction and pins.
+\end{algorithmic}
+\end{algorithm}
+
+\paragraph{The atomic scatter.} The difficulty in parallelising yarn contact is that many elements
+write to the same node: a node is shared by two stretch springs, up to two bending triples, and one
+or more contacts, so a naive per-element force write races. WGSL offers atomics only on integers, so
+each node's force accumulator is three 32-bit integers holding the force in fixed point: a thread
+converts its real contribution $f$ to $\lfloor f\cdot S\rceil$ with scale $S=4096$ and issues
+\texttt{atomicAdd}; the integrate pass reads the integers back and multiplies by $1/S$. Fixed point
+makes the sum \emph{order-independent} (integer addition is associative and exact up to the
+accumulator's range), so the result does not depend on the nondeterministic order in which threads
+land---the property a floating-point atomic add would not have. The scale $S=4096$ keeps three
+decimal digits of sub-unit force resolution while leaving ample range before overflow at knit force
+magnitudes; \S\ref{sec:results} shows the resulting force field matches the CPU reference to about
+$10^{-3}$, i.e. to the fixed-point quantum.
+
+\paragraph{Why penalty, not constraint.} A hard-constraint contact solve (project out
+interpenetration each step) is inherently sequential or requires graph colouring to parallelise. The
+penalty form used here needs neither: every element's contribution is an independent additive force,
+and the atomics make the accumulation safe. This is the same design that lets grid-transfer physics
+such as MLS-MPM~\cite{hu2018} run on the GPU, and it is the reason yarnify can put the \emph{whole}
+contact solve---not a simplified subset---into a browser compute shader.
+
+\paragraph{Substepping and interaction.} Each displayed frame runs a fixed number of sub-steps
+(twenty-two by default) of Algorithm~\ref{alg:step} before a single render. Grab, pull and unknit act
+through the pin and \texttt{alive} buffers between frames, so interaction never stalls the compute
+pipeline. The browser reads positions back only when the user starts a grab (to pick the nearest
+node in screen space); the steady state is compute-then-draw with no GPU$\to$CPU sync.
+
+\section{Rendering}
+\label{sec:render}
+
+Drawn as lines, the fabric would betray its discretisation and lose the roundness that makes knit
+legible. Instead each yarn segment is expanded into a short \emph{swept tube}: a ring of
+$\text{SIDES}=7$ vertices is extruded from node $i$ to node $i{+}1$ and closed into a cylinder, so the
+polyline becomes a continuous rounded strand. The tube is generated procedurally in the vertex
+shader---one instanced draw of $\text{SIDES}\times 6$ vertices per segment, with a stable
+Bishop-style frame $(\bt,\bn_1,\bn_2)$ built per segment so the ring does not twist arbitrarily---so
+no tube geometry is stored. Shading is a Lambert term under a key light plus an ambient floor and a
+rim term for the fibrous silhouette; a two-tone colour alternates along the yarn to read as ply.
+
+Because the browser on the development machine exposes no WebGPU adapter, the render path is not left
+merely to compile. The same \texttt{yarn.wgsl} the browser ships is bound to the relaxed node buffer
+in the native harness, rasterised to an offscreen target on the GPU, and the frame read back and
+checked to be substantially covered by yarn rather than blank---closing the loop begun by the compute
+gate (\S\ref{sec:gate}).
+
+\begin{table}[t]
+  \centering
+  \caption{Model parameters. Lengths are in yarn-radius-scaled model units ($r=0.9$); the fabric is
+  built from a regular grid of stockinette cells.}
+  \label{tab:params}
+  \small
+  \begin{tabular}{@{}llr l@{}}
+    \toprule
+    Symbol & Meaning & Value & \\
+    \midrule
+    $w_s$          & stitch width               & \num{5.0}   & geom.\ \\
+    $h_s$          & stitch height              & \num{4.2}   & geom.\ \\
+    $h_{\text{loop}}$ & loop arch height        & \num{4.8}   & geom.\ \\
+    $z_{\text{head}}$ & head out-of-plane offset & \num{1.6}  & geom.\ \\
+    $r$            & yarn radius                & \num{0.9}   & geom.\ \\
+    SEG            & nodes per loop             & \num{8}     & geom.\ \\
+    \midrule
+    $k_s$          & stretch stiffness          & \num{800}   & model \\
+    $k_b$          & bending stiffness          & \num{6}     & model \\
+    $\kappa$       & rest-curl fraction         & \num{0.55}  & model \\
+    $k_c$          & contact stiffness          & \num{250}   & model \\
+    $\mu$          & friction coefficient       & \num{0.3}   & model \\
+    $\beta$        & damping rate               & \num{6}     & solver \\
+    $m$            & node mass                  & \num{5e-3}  & solver \\
+    $h$            & sub-step                   & $1/1500$    & solver \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\section{The Validation Gate}
+\label{sec:gate}
+
+A simulator that draws yarn is not thereby a knit simulator; the question is whether it \emph{behaves}
+like knit. We make three behaviours the acceptance test, run as the command-line tool \texttt{check}
+(CPU reference) and \texttt{gpucheck} (the browser shader on real silicon). The build is not done
+unless both are green---the direct analogue, in the family of projects this belongs to, of an RDS
+decoder that must actually decode or a Kalman filter that must pass a NEES consistency test.
+
+\paragraph{(1) Energy dissipation.} Relaxing a free patch from its pre-stressed assembled state must
+lose energy monotonically and settle, never diverge. The gate relaxes a $16\times16$ patch for twelve
+thousand steps and asserts the final total energy is below the initial and the maximum node speed has
+fallen below a threshold. This certifies the integrator is genuinely dissipative at the production
+step, not merely non-explosive.
+
+\paragraph{(2) Edge curl.} A relaxed patch must leave the plane at its free edges. The metric works in
+the patch's own frame: it subtracts the mean out-of-plane coordinate of the \emph{interior} nodes
+(the mid-surface) and reads the mean deflection of each free-edge family against it. A flat sheet
+reads zero; a knit reads a deflection of order the yarn radius. The gate requires the total edge
+deflection to exceed a fraction of the yarn radius.
+
+\paragraph{(3) Course/wale anisotropy.} A relaxed patch must be far stiffer in one fabric direction
+than the other. The metric grips two opposite edges, pulls them apart by a fixed strain along one
+fabric axis, relaxes to equilibrium, and reads the internal force resisting the pull; the ratio of
+the course and wale stiffnesses is the anisotropy. A triangle sheet is near-isotropic (ratio near
+one); the gate requires a ratio well above one.
+
+\paragraph{(4) GPU equals CPU.} Finally, the browser's compute shader must reproduce the CPU
+reference. \texttt{gpucheck} builds the identical fabric, uploads it, and runs \texttt{sim.wgsl}
+headless through \texttt{wgpu}. It checks two things: the force field after one accumulation (the
+sharp test---no trajectory has yet diverged, so any wrong sign or dropped term shows immediately), and
+a short integrated trajectory. It then rasterises \texttt{yarn.wgsl} to confirm the render path draws.
+
+\section{Results}
+\label{sec:results}
+
+All numbers below are produced by the tools just described, on the reference $16\times16$ patch
+(\num{256} stitches, \num{2048} nodes, \num{480} contacts) unless noted, and the figures are drawn
+directly from the committed CSVs the \texttt{plotdata} command emits.
+
+\paragraph{Energy dissipates and the patch settles.} Figure~\ref{fig:relax} plots the total and
+bending energy of the free patch over twelve thousand steps. The energy falls monotonically from
+\num{866} to \num{3.1} units---a factor of \num{280}---with bending accounting for essentially all of
+it (the stretch and contact terms stay near zero because the yarn barely changes length and the
+crossings barely compress as the patch simply rolls into shape). The maximum node speed rises during
+the initial release of pre-stress, peaking near step \num{100}, then decays steadily as the patch
+approaches equilibrium. This is the signature of a stable dissipative system relaxing a stored moment,
+and it is what licenses the explicit integrator at the production step.
+
+\begin{figure}[t]
+  \centering
+  \begin{tikzpicture}
+    \begin{semilogyaxis}[
+        width=0.86\textwidth, height=6.4cm,
+        xlabel={relaxation step}, ylabel={energy (model units)},
+        xmin=0, xmax=12000, ymin=1, ymax=1200,
+        tick label style={font=\footnotesize}, label style={font=\small},
+        legend style={font=\footnotesize, at={(0.98,0.98)}, anchor=north east},
+        grid=major, grid style={gray!18}]
+      \addplot[plotA, very thick] table[col sep=comma, x=step, y=total] {figdata/relax.csv};
+      \addplot[plotB, thick, densely dashed] table[col sep=comma, x=step, y=bend] {figdata/relax.csv};
+      \legend{total energy, bending energy}
+    \end{semilogyaxis}
+  \end{tikzpicture}
+  \caption{Energy of a free $16\times16$ patch relaxing from its pre-stressed assembled state (log
+  scale). The total falls monotonically from \num{866} to \num{3.1} over twelve thousand steps and is
+  bending-dominated throughout: the patch rolls into shape by unbending stored curvature, not by
+  stretching yarn or compressing crossings. Monotone decay certifies the integrator dissipates.}
+  \label{fig:relax}
+\end{figure}
+
+\paragraph{The patch curls.} On the relaxed patch the free-edge deflection is
+$-0.573$ (radius units) on the wale edges and $-0.072$ on the course edges, against a flat-sheet
+reading of zero: the boundary leaves the mid-plane by a substantial fraction of the yarn radius,
+strongly on the side edges and weakly on the top and bottom. The curl is driven entirely by the
+rest-curl pre-stress $\kappa$: with $\kappa=1$ the same metric reads flat. This is the first
+signature a normal-mapped sheet cannot produce---its geometry is planar by construction---and yarnify
+produces it from the yarn mechanics alone. We return in \S\ref{sec:limitations} to what this result
+does \emph{not} capture: the two edge families here roll the \emph{same} way, whereas in real
+stockinette they roll oppositely.
+
+\paragraph{The patch is strongly anisotropic.} Figure~\ref{fig:aniso} shows the measured directional
+stiffness. Pulling along the course meets a stiffness of \num{34.3}; pulling up the wale meets
+\num{3.8}. The ratio is $\times\num{9.06}$: the fabric is nearly an order of magnitude stiffer in one
+direction than the other. A triangle sheet with isotropic membrane stiffness would read a ratio near
+one. This is the second signature, and the decisive one---anisotropy of this magnitude is a direct
+consequence of the loop structure, of there being a soft direction in which loops can reconfigure and
+a stiff direction in which they cannot, exactly the mechanism identified in the mechanics
+literature~\cite{poincloux2018}.
+
+\begin{figure}[t]
+  \centering
+  \begin{tikzpicture}
+    \begin{axis}[
+        width=0.62\textwidth, height=5.4cm,
+        ybar, bar width=42pt,
+        symbolic x coords={course,wale},
+        xtick=data,
+        nodes near coords, nodes near coords style={font=\small},
+        every node near coord/.append style={/pgf/number format/fixed, /pgf/number format/precision=1},
+        ymin=0, ymax=40,
+        ylabel={directional stiffness}, xlabel={pull direction},
+        tick label style={font=\small}, label style={font=\small},
+        enlarge x limits=0.5]
+      \addplot[draw=plotA!60!black, fill=plotA!70] table[col sep=comma, x=direction, y=stiffness] {figdata/anisotropy.csv};
+    \end{axis}
+  \end{tikzpicture}
+  \caption{Course versus wale directional stiffness of the relaxed patch (settled quasi-static pull,
+  strain $0.10$). The course direction is $\times\num{9.06}$ stiffer than the wale---an order of
+  magnitude from the near-isotropy of a triangle sheet. The magnitude of the anisotropy is the knit
+  signature the gate certifies; its \emph{direction} (which axis is stiffer) is a calibration
+  discussed in \S\ref{sec:limitations}.}
+  \label{fig:aniso}
+\end{figure}
+
+\paragraph{The browser shader matches the CPU on real silicon.} Table~\ref{tab:gpu} reports the
+\texttt{gpucheck} result on an NVIDIA RTX 5070 (Vulkan). After one force accumulation the GPU force
+field matches the CPU reference to a maximum error of \num{1.0e-3}---the fixed-point quantum
+$1/S=1/4096\approx\num{2.4e-4}$ plus floating-point slop---confirming every term, sign, and the
+atomic scatter are correct. Over a \num{120}-step integrated trajectory the two drift apart by at
+most \SI{3.7e-3}{\milli\meter} (in radius units, against a yarn radius of \num{0.9}), the expected
+slow divergence from atomic-order rounding. The render pass rasterises the relaxed fabric and the
+frame comes back \SI{13}{\percent} covered in yarn, confirming the visual path draws rather than
+producing a blank. The exact shader the browser ships is therefore proven on hardware.
+
+\begin{table}[t]
+  \centering
+  \caption{\texttt{gpucheck} on an NVIDIA RTX 5070 (Vulkan): the browser's WGSL run headless against
+  the CPU reference. Tolerances in parentheses.}
+  \label{tab:gpu}
+  \small
+  \begin{tabular}{@{}lll@{}}
+    \toprule
+    Check & Result & Verdict \\
+    \midrule
+    Force field (one accumulation) & max err \num{1.02e-3} \;(tol \num{5e-2}) & pass \\
+    Trajectory (120 steps)         & max err \SI{3.74e-3}{\milli\meter} \;(tol \SI{1.35e-1}{\milli\meter}) & pass \\
+    Render (\texttt{yarn.wgsl})    & \SI{13}{\percent} of frame is yarn \;(tol $>\SI{2}{\percent}$) & pass \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\paragraph{Cost scales nearly linearly with density.} Figure~\ref{fig:scaling} plots CPU time per
+step against node count as the patch grows from \num{64} to \num{4096} stitches (\num{512} to
+\num{32768} nodes, \num{112} to \num{8064} contacts). The cost is very close to linear in the number
+of nodes---the element counts all grow linearly with stitch count, and each pass is a flat loop over
+one element set---from \SI{0.011}{\milli\second} per step at the smallest size to
+\SI{0.70}{\milli\second} at the largest on a single CPU core. Linearity is the property that matters
+for the GPU: it means density is bounded by memory and the fixed per-element work, not by any
+super-linear contact search, which is precisely what the persistent-contact model was chosen to
+guarantee.
+
+\begin{figure}[t]
+  \centering
+  \begin{tikzpicture}
+    \begin{loglogaxis}[
+        width=0.86\textwidth, height=6.2cm,
+        xlabel={nodes}, ylabel={CPU time per step (ms)},
+        tick label style={font=\footnotesize}, label style={font=\small},
+        grid=major, grid style={gray!18},
+        legend style={font=\footnotesize, at={(0.02,0.98)}, anchor=north west}]
+      \addplot[plotA, very thick, mark=*] table[col sep=comma, x=nodes, y=ms_per_step] {figdata/scaling.csv};
+      \addplot[gray, densely dotted, thick, domain=512:32768, samples=2] {0.011/512*x};
+      \legend{measured, ideal linear}
+    \end{loglogaxis}
+  \end{tikzpicture}
+  \caption{CPU cost per step versus node count (log-log), for square patches from \num{64} to
+  \num{4096} stitches. The measured curve tracks the ideal-linear reference: cost grows with the fixed
+  per-element work, not with any contact search. On the GPU the same element sets run in parallel;
+  the point here is the \emph{shape} of the scaling.}
+  \label{fig:scaling}
+\end{figure}
+
+\paragraph{Interaction.} Beyond the quantitative gate, the interactive demo exhibits the qualitative
+behaviours the model is meant to produce. Grabbing a loop and dragging it snags the fabric locally and
+the disturbance propagates along the yarn through the contacts before relaxing; dragging a held loose
+end while releasing contacts in yarn order ladders a run down a wale and unknits the row stitch by
+stitch. These are shown in the accompanying application rather than as still figures.
+
+\section{Implementation and Reproducibility}
+\label{sec:impl}
+
+The system is a small Rust workspace plus a browser front-end. The \texttt{knit} crate is the core:
+topology generation, the force model, the reference integrator, and the metrics, all pure and
+\texttt{\#![forbid(unsafe\_code)]}, with unit tests for the topology counts, the flat-grid curl
+sanity, the finite-difference force check, and integrator stability. The \texttt{knit-cli} crate is
+the gate (\texttt{check}, \texttt{gpucheck}, \texttt{plotdata}). The \texttt{knit-wasm} crate compiles
+the same core to WebAssembly and hands the browser the packed buffers the shaders expect. The
+\texttt{web} front-end is Vite and TypeScript with the two WGSL shaders; it runs the compute passes
+and the swept-tube render each frame and exposes the parameters of Table~\ref{tab:params} as live
+controls. Because the browser and the gate share the \texttt{knit} core, they build the identical
+fabric, and because \texttt{gpucheck} runs the browser's exact WGSL, what the gate proves is what the
+browser executes.
+
+Every figure in this paper is drawn from a CSV emitted by \texttt{plotdata}, committed alongside the
+source, so the plots regenerate from the code. The one methodological caveat we state plainly, as in
+the sibling projects: the development machine's browser exposes no WebGPU adapter, so the in-browser
+\emph{visual} is exercised through the native \texttt{wgpu} harness (which runs the identical
+compute and render shaders on the discrete GPU) and through \texttt{naga} shader validation, rather
+than by a screenshot from this machine. The GPU numbers in Table~\ref{tab:gpu} are from that harness
+on real hardware.
+
+\section{Limitations and Future Work}
+\label{sec:limitations}
+
+We would rather state the model's limits precisely than let a demo imply more than it does.
+
+\paragraph{Curl direction: magnitude yes, opposed sign no.} yarnify reproduces edge curl and its
+dependence on pre-stress, and the deflection is a substantial fraction of the yarn radius
+(\S\ref{sec:results}). It does \emph{not} reproduce the full stockinette curl signature, in which the
+course edges (top and bottom) and the wale edges (left and right) roll toward \emph{opposite} faces of
+the fabric. In our relaxed patch both edge families deflect with the same sign. The opposed roll comes
+from the asymmetry between the front and back paths of the loop---the technical face and the reverse
+are not mirror images---which our single-arch, centreline loop with a symmetric out-of-plane profile
+only partly encodes. A loop geometry that distinguishes the face and reverse limbs, or an explicit
+per-loop spontaneous twist, is the natural route to the opposed sign, and is future work.
+
+\paragraph{Anisotropy direction.} The gate certifies the anisotropy \emph{magnitude} ($\times 9$),
+which is the signature that separates knit from a sheet. With the present gauge and pre-stress the
+model is stiffer along the course than the wale; real stockinette is typically the more extensible
+along the course. The ranking is a function of the gauge geometry and the rest-curl, and matching the
+physical direction is a calibration we have not performed against measured force-extension data. We
+report the ratio as the reproduced signature and name the direction as unfinished, rather than tuning
+silently to a preferred sign.
+
+\paragraph{Unravelling is one-directional.} The interactive ``unravel'' releases persistent contacts
+in yarn order from a loose end, so a row unknits and a run ladders---a genuine, demo-worthy behaviour.
+But it is the achievable slice of a harder problem. Fully general topological unravelling---contacts
+created and destroyed anywhere, a free end threaded back out, arbitrary re-knitting---requires
+run-time changes to the contact graph that the persistent, precomputed-contact model deliberately
+avoids for the sake of GPU parallelism; the reference methods~\cite{kaldor2008,cirio2017} do not do
+it either. Restoring released contacts (re-knitting) and detecting \emph{new} self-contacts as the
+fabric folds are the two extensions that would close this gap, at the cost of the collision handling
+the current design is built to skip.
+
+\paragraph{Sliding is approximate.} We express yarn feeding as node motion along the strand with the
+contact anchored to a node index, rather than carrying an explicit continuous sliding coordinate per
+contact~\cite{cirio2017}. At eight nodes per loop this is visually and mechanically adequate for
+interaction, but a continuous coordinate would give smoother feeding under large pulls and is the
+principled form of the model.
+
+\paragraph{Homogenised speed.} For applications that want a fast garment rather than the yarn itself,
+a homogenised shell fitted to yarn-level experiments~\cite{sperl2020} is the right tool. yarnify keeps
+the yarn on purpose; coupling a yarn-level region to a homogenised remainder~\cite{casafranca2020} is
+a promising direction for scaling to a whole sweater while retaining yarn detail where it is seen.
+
+\section{Conclusion}
+\label{sec:conclusion}
+
+We have described a yarn-level knit simulator that runs entirely in the browser on the GPU, built from
+three established ideas---stitch-mesh topology, discrete elastic-rod bending, and precomputed
+persistent contacts---and assembled so that its whole force law is the analytic gradient of one
+potential, checked term by term against finite differences. The contact solve parallelises through
+fixed-point atomic force scatter, which is what lets knit-density contact run in a WebGPU compute
+shader with no serial fallback. Most of all, we have insisted that the mechanics be proven rather than
+asserted: a relaxed patch dissipates energy monotonically (\num{866} to \num{3.1}), curls at its free
+edges, and is $\times\num{9.1}$ anisotropic between course and wale, and the exact browser shader
+reproduces the CPU reference on a real GPU to the fixed-point quantum. Where the model falls short of
+real stockinette---the opposed sign of the curl, the direction of the anisotropy, general
+unravelling---we have said so and said why. A knit is not a sheet; simulated as yarn, and held to the
+behaviours real knit has, it need not pretend to be one.
+
+\section*{Reproducing the results}
+The gate is \texttt{cargo run -p knit-cli -- check} (CPU mechanics) and \texttt{-- gpucheck} (the
+browser shader on a real GPU); \texttt{-- plotdata} regenerates the figure CSVs. The browser demo is
+\texttt{npm run dev} in \texttt{web/}. All parameters are those of Table~\ref{tab:params}.
+
+\begin{thebibliography}{99}
+\small
+\bibitem{kaldor2008} J.~M. Kaldor, D.~L. James, and S.~Marschner.
+  Simulating knitted cloth at the yarn level. \emph{ACM Trans. Graph.} 27(3), SIGGRAPH 2008.
+\bibitem{kaldor2010} J.~M. Kaldor, D.~L. James, and S.~Marschner.
+  Efficient yarn-based cloth with adaptive contact linearization. \emph{ACM Trans. Graph.} 29(4),
+  SIGGRAPH 2010.
+\bibitem{cirio2014} G.~Cirio, J.~L\'opez-Moreno, D.~Miraut, and M.~A. Otaduy.
+  Yarn-level simulation of woven cloth. \emph{ACM Trans. Graph.} 33(6), SIGGRAPH Asia 2014.
+\bibitem{cirio2015} G.~Cirio, J.~L\'opez-Moreno, and M.~A. Otaduy.
+  Efficient simulation of knitted cloth using persistent contacts.
+  \emph{ACM SIGGRAPH/Eurographics Symp. Computer Animation (SCA)} 2015.
+\bibitem{cirio2017} G.~Cirio, J.~L\'opez-Moreno, and M.~A. Otaduy.
+  Yarn-level cloth simulation with sliding persistent contacts.
+  \emph{IEEE Trans. Visualization and Computer Graphics} 23(2), 2017.
+\bibitem{yuksel2012} C.~Yuksel, J.~M. Kaldor, D.~L. James, and S.~Marschner.
+  Stitch meshes for modeling knitted clothing with yarn-level detail. \emph{ACM Trans. Graph.} 31(4),
+  SIGGRAPH 2012.
+\bibitem{wu2018} K.~Wu, X.~Gao, Z.~Ferguson, D.~Panozzo, and C.~Yuksel.
+  Stitch meshing. \emph{ACM Trans. Graph.} 37(4), SIGGRAPH 2018.
+\bibitem{leaf2018} J.~Leaf, R.~Wu, E.~Schweickart, D.~L. James, and S.~Marschner.
+  Interactive design of periodic yarn-level cloth patterns. \emph{ACM Trans. Graph.} 37(6),
+  SIGGRAPH Asia 2018.
+\bibitem{bergou2008} M.~Bergou, M.~Wardetzky, S.~Robinson, B.~Audoly, and E.~Grinspun.
+  Discrete elastic rods. \emph{ACM Trans. Graph.} 27(3), SIGGRAPH 2008.
+\bibitem{bergou2010} M.~Bergou, B.~Audoly, E.~Vouga, M.~Wardetzky, and E.~Grinspun.
+  Discrete viscous threads. \emph{ACM Trans. Graph.} 29(4), SIGGRAPH 2010.
+\bibitem{spillmann2007} J.~Spillmann and M.~Teschner.
+  CoRdE: Cosserat rod elements for the dynamic simulation of one-dimensional elastic objects.
+  \emph{SCA} 2007.
+\bibitem{sperl2020} G.~Sperl, R.~Narain, and C.~Wojtan.
+  Homogenized yarn-level cloth. \emph{ACM Trans. Graph.} 39(4), SIGGRAPH 2020.
+\bibitem{casafranca2020} J.~J. Casafranca, G.~Cirio, A.~Rodr\'iguez, E.~Miguel, and M.~A. Otaduy.
+  Mixing yarns and triangles in cloth simulation. \emph{Computer Graphics Forum} 39(2),
+  Eurographics 2020.
+\bibitem{poincloux2018} S.~Poincloux, M.~Adda-Bedia, and F.~Lechenault.
+  Geometry and elasticity of a knitted fabric. \emph{Physical Review X} 8, 021075, 2018.
+\bibitem{bridson2002} R.~Bridson, R.~Fedkiw, and J.~Anderson.
+  Robust treatment of collisions, contact and friction for cloth animation.
+  \emph{ACM Trans. Graph.} 21(3), SIGGRAPH 2002.
+\bibitem{baraff1998} D.~Baraff and A.~Witkin.
+  Large steps in cloth simulation. \emph{SIGGRAPH} 1998.
+\bibitem{hu2018} Y.~Hu, Y.~Fang, Z.~Ge, Z.~Qu, Y.~Zhu, A.~Pradhana, and C.~Jiang.
+  A moving least squares material point method with displacement discontinuity and two-way rigid body
+  coupling. \emph{ACM Trans. Graph.} 37(4), SIGGRAPH 2018.
+\bibitem{jiang2017} C.~Jiang, T.~Gast, and J.~Teran.
+  Anisotropic elastoplasticity for cloth, knit and hair frictional contact.
+  \emph{ACM Trans. Graph.} 36(4), SIGGRAPH 2017.
+\bibitem{terzopoulos1987} D.~Terzopoulos, J.~Platt, A.~Barr, and K.~Fleischer.
+  Elastically deformable models. \emph{SIGGRAPH} 1987.
+\bibitem{provot1995} X.~Provot.
+  Deformation constraints in a mass-spring model to describe rigid cloth behaviour.
+  \emph{Graphics Interface} 1995.
+\bibitem{choi2002} K.-J. Choi and H.-S. Ko.
+  Stable but responsive cloth. \emph{ACM Trans. Graph.} 21(3), SIGGRAPH 2002.
+\bibitem{grinspun2003} E.~Grinspun, A.~N. Hirani, M.~Desbrun, and P.~Schr\"oder.
+  Discrete shells. \emph{SCA} 2003.
+\bibitem{narain2012} R.~Narain, A.~Samii, and J.~F. O'Brien.
+  Adaptive anisotropic remeshing for cloth simulation. \emph{ACM Trans. Graph.} 31(6),
+  SIGGRAPH Asia 2012.
+\bibitem{muller2007} M.~M\"uller, B.~Heidelberger, M.~Hennix, and J.~Ratcliff.
+  Position based dynamics. \emph{J. Visual Communication and Image Representation} 18(2), 2007.
+\bibitem{macklin2016} M.~Macklin, M.~M\"uller, and N.~Chentanez.
+  XPBD: position-based simulation of compliant constrained dynamics. \emph{Motion in Games (MIG)}
+  2016.
+\bibitem{liu2013} T.~Liu, A.~W. Bargteil, J.~F. O'Brien, and L.~Kavan.
+  Fast simulation of mass-spring systems. \emph{ACM Trans. Graph.} 32(6), SIGGRAPH Asia 2013.
+\bibitem{bertails2006} F.~Bertails, B.~Audoly, M.-P. Cani, B.~Querleux, F.~Leroy, and J.-L. L\'ev\^eque.
+  Super-helices for predicting the dynamics of natural hair. \emph{ACM Trans. Graph.} 25(3),
+  SIGGRAPH 2006.
+\bibitem{selle2008} A.~Selle, M.~Lentine, and R.~Fedkiw.
+  A mass spring model for hair simulation. \emph{ACM Trans. Graph.} 27(3), SIGGRAPH 2008.
+\bibitem{pai2002} D.~K. Pai.
+  STRANDS: interactive simulation of thin solids using Cosserat models.
+  \emph{Computer Graphics Forum} 21(3), Eurographics 2002.
+\bibitem{miguel2012} E.~Miguel, D.~Bradley, B.~Thomaszewski, B.~Bickel, W.~Matusik, M.~A. Otaduy,
+  and S.~Marschner. Data-driven estimation of cloth simulation models.
+  \emph{Computer Graphics Forum} 31(2), Eurographics 2012.
+\bibitem{fei2018} Y.~Fei, C.~Batty, E.~Grinspun, and C.~Zheng.
+  A multi-scale model for simulating liquid-fabric interactions. \emph{ACM Trans. Graph.} 37(4),
+  SIGGRAPH 2018.
+\bibitem{montes2020} J.~Montes, B.~Thomaszewski, S.~Mudur, and T.~Popa.
+  Computational design of skintight clothing. \emph{ACM Trans. Graph.} 39(4), SIGGRAPH 2020.
+\end{thebibliography}
+
+\appendix
+
+\section{The Discrete Bending Gradient}
+\label{app:bend}
+
+We derive the angle gradient \eqref{eq:angle-grad} used by the bending force, and confirm it is the
+gradient the code differentiates. With $\bd_0=\yc{b}-\yc{a}$, $\bd_1=\yc{c}-\yc{b}$, lengths
+$\ell_0=\norm{\bd_0}$, $\ell_1=\norm{\bd_1}$, unit tangents $\bu=\bd_0/\ell_0$, $\bv=\bd_1/\ell_1$, and
+$s=\bu\!\cdot\!\bv$, the turning angle is $\theta=\arccos s$ so
+$\mathrm{d}\theta = -\,\mathrm{d}s/\sqrt{1-s^2}$. The derivative of a unit vector is the projection
+off itself: for $\bu=\bd_0/\ell_0$,
+\begin{equation}
+  \frac{\partial \bu}{\partial \bd_0} = \frac{1}{\ell_0}\big(\bI - \bu\bu^{\!\top}\big),
+\end{equation}
+and likewise for $\bv$. Hence
+\begin{align}
+  \nabla_{\bd_0} s &= \frac{1}{\ell_0}(\bv - s\,\bu), &
+  \nabla_{\bd_1} s &= \frac{1}{\ell_1}(\bu - s\,\bv).
+\end{align}
+Because $\bd_0$ depends on $\yc{a},\yc{b}$ as $-\yc{a}+\yc{b}$ and $\bd_1$ on $\yc{b},\yc{c}$ as
+$-\yc{b}+\yc{c}$, the chain rule gives
+$\nabla_a s = -\tfrac{1}{\ell_0}(\bv-s\bu)$, $\nabla_c s = \tfrac{1}{\ell_1}(\bu-s\bv)$, and
+$\nabla_b s = -(\nabla_a s + \nabla_c s)$. Multiplying by $\mathrm{d}\theta/\mathrm{d}s=-1/\sin\theta$
+yields \eqref{eq:angle-grad}. The bending force $-k_b(\theta-\kappa\theta_0)\nabla\theta$ therefore
+carries the coefficient $c_\theta = k_b(\theta-\kappa\theta_0)/\sin\theta$ times the raw vectors
+$(\bv-s\bu)/\ell_0$ and $(\bu-s\bv)/\ell_1$---exactly the expression in the code, and the reason the
+finite-difference test (\S\ref{sec:model}) passes: the coded force is the coded energy's gradient by
+construction, and this derivation confirms the closed form is correct rather than merely
+self-consistent.
+
+\section{The Friction and Sliding Filter}
+\label{app:friction}
+
+Friction is applied per contact after the integrator's velocity update. For a compressed contact
+$(a,b)$ with separation vector $\bd=\yc{b}-\yc{a}$ and unit normal $\bn=\bd/\norm{\bd}$, let the
+relative velocity be $\bw = \bv_b-\bv_a$ with normal and tangential parts
+$\bw_n=(\bw\!\cdot\!\bn)\bn$, $\bw_t=\bw-\bw_n$. The filter scales the tangential relative velocity by
+a retention factor derived from the friction coefficient and the normal impulse, bounded so that
+friction never reverses the slide:
+\begin{equation}
+  \bw_t \leftarrow \max\!\big(0,\,1-\mu\,\alpha\big)\,\bw_t,
+\end{equation}
+where $\alpha$ scales with the normal compression, and the corrected relative velocity
+$\bw_n+\bw_t$ is distributed back to the two nodes by mass weighting. Because the operation only ever
+\emph{reduces} $\norm{\bw_t}$, it removes tangential kinetic energy and can add none, so it cannot
+destabilise the step; and because it is applied identically in the CPU reference and the WGSL
+integrate pass, it does not enter the GPU-versus-CPU discrepancy of Table~\ref{tab:gpu} beyond the
+fixed-point quantum. The same mechanism resists the along-yarn feeding that would otherwise let the
+fabric unravel without effort, which is why a snagged loop holds its distortion instead of springing
+fully back.
+
+\section{Fixed-Point Force Accumulation}
+\label{app:fixed}
+
+The GPU accumulates forces in integer fixed point so that the many-to-one scatter is race-free and
+order-independent. A contribution $f$ (one force component) is stored as the integer
+$\lfloor f\cdot S\rceil$ with $S=4096$, accumulated by \texttt{atomicAdd} on a 32-bit signed integer,
+and read back as (integer)$/S$. Two properties matter. First, integer addition is associative and
+commutative and---until overflow---exact, so the accumulated sum is independent of the order in which
+threads complete, which a floating-point atomic add would not guarantee; the GPU therefore produces a
+bitwise-reproducible force field, matching the CPU to the quantisation error alone. Second, the range
+must hold the largest node force without overflowing $\pm 2^{31}$: at knit force magnitudes (order
+$10^2$ model-force units summed over a handful of elements) the stored integers are order
+$10^{5}$--$10^{6}$, four orders of magnitude below the limit, so overflow is not a concern at the
+densities of Figure~\ref{fig:scaling}. The quantum $1/S\approx\num{2.4e-4}$ is the floor on the
+force agreement reported in Table~\ref{tab:gpu}, and the measured \num{1.0e-3} sits just above it as
+expected once floating-point rounding in the per-thread force evaluation is included.
+
+\end{document}
