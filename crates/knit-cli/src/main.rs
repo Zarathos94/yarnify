@@ -22,8 +22,15 @@ fn main() {
         "check" => check(),
         "gpucheck" => gpu::gpucheck(),
         "plotdata" => plotdata(),
+        "render" => {
+            let a: Vec<String> = std::env::args().collect();
+            let cols = a.get(2).and_then(|s| s.parse().ok()).unwrap_or(18);
+            let rows = a.get(3).and_then(|s| s.parse().ok()).unwrap_or(24);
+            let out = a.get(4).map(String::as_str).unwrap_or("knit.ppm");
+            gpu::render(cols, rows, out)
+        }
         other => {
-            eprintln!("knit — yarn-level knit gate\nusage: knit <check|gpucheck|plotdata>\nunknown: {other}");
+            eprintln!("knit — yarn-level knit gate\nusage: knit <check|gpucheck|plotdata|render [cols rows out.ppm]>\nunknown: {other}");
             std::process::exit(2);
         }
     };

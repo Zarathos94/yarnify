@@ -17,6 +17,18 @@ export function perspective(fovy: number, aspect: number, near: number, far: num
   ]);
 }
 
+/** Orthographic projection (WebGPU clip-space z in [0, 1]) — used to frame the shadow light. */
+export function ortho(half: number, near: number, far: number): Mat4 {
+  const nf = 1 / (near - far);
+  // prettier-ignore
+  return new Float32Array([
+    1 / half, 0, 0, 0,
+    0, 1 / half, 0, 0,
+    0, 0, nf, 0,
+    0, 0, near * nf, 1,
+  ]);
+}
+
 export function lookAt(eye: Vec3, target: Vec3, up: Vec3): Mat4 {
   const z = norm(sub(eye, target));
   const x = norm(cross(up, z));

@@ -34,6 +34,7 @@ export class Ui {
       gravity: 0,
       damping: 6,
       mass: 5e-3,
+      sub: 4,
       colorA: [0.86, 0.55, 0.34],
       colorB: [0.73, 0.42, 0.26],
     };
@@ -79,6 +80,7 @@ export class Ui {
       slider("Contact", 50, 800, 250, 25, "", (v) => (this.params.kContact = v)),
       slider("Friction", 0, 1, 0.3, 0.05, "", (v) => (this.params.friction = v)),
       slider("Yarn set (curl)", 0, 1, 0.55, 0.05, "", (v) => (this.params.restCurl = v)),
+      slider("Smoothness (segments)", 1, 8, 4, 1, "", (v) => (this.params.sub = Math.round(v))),
     );
 
     body.append(section("03", "Forces"));
