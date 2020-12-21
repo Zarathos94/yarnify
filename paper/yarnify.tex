@@ -862,6 +862,75 @@ The gate is \texttt{cargo run -p knit-cli -- check} (CPU mechanics) and \texttt{
 browser shader on a real GPU); \texttt{-- plotdata} regenerates the figure CSVs. The browser demo is
 \texttt{npm run dev} in \texttt{web/}. All parameters are those of Table~\ref{tab:params}.
 
+
+\appendix
+
+\section{The Discrete Bending Gradient}
+\label{app:bend}
+
+We derive the angle gradient \eqref{eq:angle-grad} used by the bending force, and confirm it is the
+gradient the code differentiates. With $\bd_0=\yc{b}-\yc{a}$, $\bd_1=\yc{c}-\yc{b}$, lengths
+$\ell_0=\norm{\bd_0}$, $\ell_1=\norm{\bd_1}$, unit tangents $\bu=\bd_0/\ell_0$, $\bv=\bd_1/\ell_1$, and
+$s=\bu\!\cdot\!\bv$, the turning angle is $\theta=\arccos s$ so
+$\mathrm{d}\theta = -\,\mathrm{d}s/\sqrt{1-s^2}$. The derivative of a unit vector is the projection
+off itself: for $\bu=\bd_0/\ell_0$,
+\begin{equation}
+  \frac{\partial \bu}{\partial \bd_0} = \frac{1}{\ell_0}\big(\bI - \bu\bu^{\!\top}\big),
+\end{equation}
+and likewise for $\bv$. Hence
+\begin{align}
+  \nabla_{\bd_0} s &= \frac{1}{\ell_0}(\bv - s\,\bu), &
+  \nabla_{\bd_1} s &= \frac{1}{\ell_1}(\bu - s\,\bv).
+\end{align}
+Because $\bd_0$ depends on $\yc{a},\yc{b}$ as $-\yc{a}+\yc{b}$ and $\bd_1$ on $\yc{b},\yc{c}$ as
+$-\yc{b}+\yc{c}$, the chain rule gives
+$\nabla_a s = -\tfrac{1}{\ell_0}(\bv-s\bu)$, $\nabla_c s = \tfrac{1}{\ell_1}(\bu-s\bv)$, and
+$\nabla_b s = -(\nabla_a s + \nabla_c s)$. Multiplying by $\mathrm{d}\theta/\mathrm{d}s=-1/\sin\theta$
+yields \eqref{eq:angle-grad}. The bending force $-k_b(\theta-\kappa\theta_0)\nabla\theta$ therefore
+carries the coefficient $c_\theta = k_b(\theta-\kappa\theta_0)/\sin\theta$ times the raw vectors
+$(\bv-s\bu)/\ell_0$ and $(\bu-s\bv)/\ell_1$---exactly the expression in the code, and the reason the
+finite-difference test (\S\ref{sec:model}) passes: the coded force is the coded energy's gradient by
+construction, and this derivation confirms the closed form is correct rather than merely
+self-consistent.
+
+\section{The Friction and Sliding Filter}
+\label{app:friction}
+
+Friction is applied per contact after the integrator's velocity update. For a compressed contact
+$(a,b)$ with separation vector $\bd=\yc{b}-\yc{a}$ and unit normal $\bn=\bd/\norm{\bd}$, let the
+relative velocity be $\bw = \bv_b-\bv_a$ with normal and tangential parts
+$\bw_n=(\bw\!\cdot\!\bn)\bn$, $\bw_t=\bw-\bw_n$. The filter scales the tangential relative velocity by
+a retention factor derived from the friction coefficient and the normal impulse, bounded so that
+friction never reverses the slide:
+\begin{equation}
+  \bw_t \leftarrow \max\!\big(0,\,1-\mu\,\alpha\big)\,\bw_t,
+\end{equation}
+where $\alpha$ scales with the normal compression, and the corrected relative velocity
+$\bw_n+\bw_t$ is distributed back to the two nodes by mass weighting. Because the operation only ever
+\emph{reduces} $\norm{\bw_t}$, it removes tangential kinetic energy and can add none, so it cannot
+destabilise the step; and because it is applied identically in the CPU reference and the WGSL
+integrate pass, it does not enter the GPU-versus-CPU discrepancy of Table~\ref{tab:gpu} beyond the
+fixed-point quantum. The same mechanism resists the along-yarn feeding that would otherwise let the
+fabric unravel without effort, which is why a snagged loop holds its distortion instead of springing
+fully back.
+
+\section{Fixed-Point Force Accumulation}
+\label{app:fixed}
+
+The GPU accumulates forces in integer fixed point so that the many-to-one scatter is race-free and
+order-independent. A contribution $f$ (one force component) is stored as the integer
+$\lfloor f\cdot S\rceil$ with $S=4096$, accumulated by \texttt{atomicAdd} on a 32-bit signed integer,
+and read back as (integer)$/S$. Two properties matter. First, integer addition is associative and
+commutative and---until overflow---exact, so the accumulated sum is independent of the order in which
+threads complete, which a floating-point atomic add would not guarantee; the GPU therefore produces a
+bitwise-reproducible force field, matching the CPU to the quantisation error alone. Second, the range
+must hold the largest node force without overflowing $\pm 2^{31}$: at knit force magnitudes (order
+$10^2$ model-force units summed over a handful of elements) the stored integers are order
+$10^{5}$--$10^{6}$, four orders of magnitude below the limit, so overflow is not a concern at the
+densities of Figure~\ref{fig:scaling}. The quantum $1/S\approx\num{2.4e-4}$ is the floor on the
+force agreement reported in Table~\ref{tab:gpu}, and the measured \num{1.0e-3} sits just above it as
+expected once floating-point rounding in the per-thread force evaluation is included.
+
 \begin{thebibliography}{99}
 \small
 \bibitem{kaldor2008} J.~M. Kaldor, D.~L. James, and S.~Marschner.
@@ -946,73 +1015,5 @@ browser shader on a real GPU); \texttt{-- plotdata} regenerates the figure CSVs.
 \bibitem{montes2020} J.~Montes, B.~Thomaszewski, S.~Mudur, and T.~Popa.
   Computational design of skintight clothing. \emph{ACM Trans. Graph.} 39(4), SIGGRAPH 2020.
 \end{thebibliography}
-
-\appendix
-
-\section{The Discrete Bending Gradient}
-\label{app:bend}
-
-We derive the angle gradient \eqref{eq:angle-grad} used by the bending force, and confirm it is the
-gradient the code differentiates. With $\bd_0=\yc{b}-\yc{a}$, $\bd_1=\yc{c}-\yc{b}$, lengths
-$\ell_0=\norm{\bd_0}$, $\ell_1=\norm{\bd_1}$, unit tangents $\bu=\bd_0/\ell_0$, $\bv=\bd_1/\ell_1$, and
-$s=\bu\!\cdot\!\bv$, the turning angle is $\theta=\arccos s$ so
-$\mathrm{d}\theta = -\,\mathrm{d}s/\sqrt{1-s^2}$. The derivative of a unit vector is the projection
-off itself: for $\bu=\bd_0/\ell_0$,
-\begin{equation}
-  \frac{\partial \bu}{\partial \bd_0} = \frac{1}{\ell_0}\big(\bI - \bu\bu^{\!\top}\big),
-\end{equation}
-and likewise for $\bv$. Hence
-\begin{align}
-  \nabla_{\bd_0} s &= \frac{1}{\ell_0}(\bv - s\,\bu), &
-  \nabla_{\bd_1} s &= \frac{1}{\ell_1}(\bu - s\,\bv).
-\end{align}
-Because $\bd_0$ depends on $\yc{a},\yc{b}$ as $-\yc{a}+\yc{b}$ and $\bd_1$ on $\yc{b},\yc{c}$ as
-$-\yc{b}+\yc{c}$, the chain rule gives
-$\nabla_a s = -\tfrac{1}{\ell_0}(\bv-s\bu)$, $\nabla_c s = \tfrac{1}{\ell_1}(\bu-s\bv)$, and
-$\nabla_b s = -(\nabla_a s + \nabla_c s)$. Multiplying by $\mathrm{d}\theta/\mathrm{d}s=-1/\sin\theta$
-yields \eqref{eq:angle-grad}. The bending force $-k_b(\theta-\kappa\theta_0)\nabla\theta$ therefore
-carries the coefficient $c_\theta = k_b(\theta-\kappa\theta_0)/\sin\theta$ times the raw vectors
-$(\bv-s\bu)/\ell_0$ and $(\bu-s\bv)/\ell_1$---exactly the expression in the code, and the reason the
-finite-difference test (\S\ref{sec:model}) passes: the coded force is the coded energy's gradient by
-construction, and this derivation confirms the closed form is correct rather than merely
-self-consistent.
-
-\section{The Friction and Sliding Filter}
-\label{app:friction}
-
-Friction is applied per contact after the integrator's velocity update. For a compressed contact
-$(a,b)$ with separation vector $\bd=\yc{b}-\yc{a}$ and unit normal $\bn=\bd/\norm{\bd}$, let the
-relative velocity be $\bw = \bv_b-\bv_a$ with normal and tangential parts
-$\bw_n=(\bw\!\cdot\!\bn)\bn$, $\bw_t=\bw-\bw_n$. The filter scales the tangential relative velocity by
-a retention factor derived from the friction coefficient and the normal impulse, bounded so that
-friction never reverses the slide:
-\begin{equation}
-  \bw_t \leftarrow \max\!\big(0,\,1-\mu\,\alpha\big)\,\bw_t,
-\end{equation}
-where $\alpha$ scales with the normal compression, and the corrected relative velocity
-$\bw_n+\bw_t$ is distributed back to the two nodes by mass weighting. Because the operation only ever
-\emph{reduces} $\norm{\bw_t}$, it removes tangential kinetic energy and can add none, so it cannot
-destabilise the step; and because it is applied identically in the CPU reference and the WGSL
-integrate pass, it does not enter the GPU-versus-CPU discrepancy of Table~\ref{tab:gpu} beyond the
-fixed-point quantum. The same mechanism resists the along-yarn feeding that would otherwise let the
-fabric unravel without effort, which is why a snagged loop holds its distortion instead of springing
-fully back.
-
-\section{Fixed-Point Force Accumulation}
-\label{app:fixed}
-
-The GPU accumulates forces in integer fixed point so that the many-to-one scatter is race-free and
-order-independent. A contribution $f$ (one force component) is stored as the integer
-$\lfloor f\cdot S\rceil$ with $S=4096$, accumulated by \texttt{atomicAdd} on a 32-bit signed integer,
-and read back as (integer)$/S$. Two properties matter. First, integer addition is associative and
-commutative and---until overflow---exact, so the accumulated sum is independent of the order in which
-threads complete, which a floating-point atomic add would not guarantee; the GPU therefore produces a
-bitwise-reproducible force field, matching the CPU to the quantisation error alone. Second, the range
-must hold the largest node force without overflowing $\pm 2^{31}$: at knit force magnitudes (order
-$10^2$ model-force units summed over a handful of elements) the stored integers are order
-$10^{5}$--$10^{6}$, four orders of magnitude below the limit, so overflow is not a concern at the
-densities of Figure~\ref{fig:scaling}. The quantum $1/S\approx\num{2.4e-4}$ is the floor on the
-force agreement reported in Table~\ref{tab:gpu}, and the measured \num{1.0e-3} sits just above it as
-expected once floating-point rounding in the per-thread force evaluation is included.
 
 \end{document}
