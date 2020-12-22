@@ -16,8 +16,8 @@ export class Ui {
   readonly params: KnitParams;
   paused = false;
   mode: "orbit" | "grab" = "orbit";
-  cols = 22;
-  rows = 26;
+  cols = 30;
+  rows = 34;
   onReset: () => void = () => {};
   onPullEnd: () => void = () => {};
 
@@ -53,7 +53,7 @@ export class Ui {
     };
     this.readout = { nodes: m("Yarn nodes"), contacts: m("Contacts"), fps: m("FPS") };
     stage.append(metrics);
-    stage.append(el("div", "hint2", "drag to orbit · scroll to zoom · Grab mode: drag a loop to snag it"));
+    stage.append(el("div", "hint2", "drag to orbit · right-drag (or shift-drag) to pan · scroll to zoom · Grab: drag a loop to snag it"));
 
     const rail = el("div", "rail");
     const mast = el("div", "mast");

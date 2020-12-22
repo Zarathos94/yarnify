@@ -82,7 +82,25 @@ export class Orbit {
   }
 
   zoom(factor: number) {
-    this.distance = clamp(this.distance * factor, 8, 800);
+    this.distance = clamp(this.distance * factor, 4, 1200);
+  }
+
+  /** Slide the look-at target in the camera's screen plane (drag-to-pan), scaled by distance so it
+   *  tracks the cursor at any zoom. */
+  pan(dx: number, dy: number) {
+    const cp = Math.cos(this.pitch);
+    const sp = Math.sin(this.pitch);
+    const sy = Math.sin(this.yaw);
+    const cy = Math.cos(this.yaw);
+    const fwd: Vec3 = [-cp * sy, -sp, -cp * cy]; // eye → target
+    const right = norm([-fwd[2], 0, fwd[0]]);
+    const up = cross(right, fwd);
+    const k = this.distance * 0.0016;
+    this.target = [
+      this.target[0] + (-dx * right[0] + dy * up[0]) * k,
+      this.target[1] + (-dx * right[1] + dy * up[1]) * k,
+      this.target[2] + (-dx * right[2] + dy * up[2]) * k,
+    ];
   }
 }
 

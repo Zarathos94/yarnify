@@ -37,6 +37,7 @@ async function main() {
   // --- interaction ---
   const canvas = ui.canvas;
   let dragging = false;
+  let panning = false;
   let last = { x: 0, y: 0 };
   let grabbed: number | null = null;
   let planePoint: Vec3 = [0, 0, 0];
@@ -66,7 +67,9 @@ async function main() {
   canvas.addEventListener("pointerdown", (e) => {
     canvas.setPointerCapture(e.pointerId);
     last = { x: e.clientX, y: e.clientY };
-    if (ui.mode === "grab") {
+    if (e.button === 2 || e.shiftKey) {
+      panning = true;
+    } else if (ui.mode === "grab") {
       const vp = orbit.viewProj(canvas.clientWidth / canvas.clientHeight);
       knit.readPositions().then((pos) => {
         // nearest node to the cursor in screen space
@@ -95,7 +98,9 @@ async function main() {
     const dx = e.clientX - last.x;
     const dy = e.clientY - last.y;
     last = { x: e.clientX, y: e.clientY };
-    if (grabbed !== null) {
+    if (panning) {
+      orbit.pan(dx, dy);
+    } else if (grabbed !== null) {
       const w = rayToPlane(e.clientX, e.clientY, planePoint);
       knit.setPin(grabbed, w);
     } else if (dragging) {
@@ -104,6 +109,7 @@ async function main() {
   });
   const endDrag = () => {
     dragging = false;
+    panning = false;
     if (grabbed !== null) {
       knit.setPin(grabbed, null);
       grabbed = null;
@@ -115,6 +121,7 @@ async function main() {
     e.preventDefault();
     orbit.zoom(e.deltaY > 0 ? 1.1 : 0.9);
   }, { passive: false });
+  canvas.addEventListener("contextmenu", (e) => e.preventDefault());
 
   // --- unknit: pin the loose end, pull it away, and release interlocks from the top ---
   let unknit: { on: boolean; node: number; target: Vec3; next: number; floor: number } | null = null;

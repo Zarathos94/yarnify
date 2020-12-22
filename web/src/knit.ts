@@ -17,6 +17,10 @@ const SHADOW = 2048; // shadow-map resolution
 const TWIST = 2.4; // ply twist rate along the yarn
 const FIBRE = 34.0; // fibre-striation frequency
 const SPEC = 26.0; // strand specular exponent
+// The physics keeps the yarn thin (radius 0.9 sets the contact spacing), but real knit packs the
+// strands until they touch — so the *rendered* tube is fattened to close the gaps and read as dense
+// fabric rather than an open lattice. It is purely visual; the contacts are unchanged.
+const RADIUS_RENDER = 2.0;
 const LIGHT_DIR: Vec3 = [0.55, 1.0, 0.4];
 
 export interface KnitParams {
@@ -338,7 +342,7 @@ export class Knit {
       cb.set([ld[0], ld[1], ld[2], 0.22], 36); // light dir + ambient
       cb.set([...p.colorA, 0], 40);
       cb.set([...p.colorB, 0], 44);
-      cb.set([this.radius, sub, TWIST, SIDES], 48);
+      cb.set([this.radius * RADIUS_RENDER, sub, TWIST, SIDES], 48);
       cb.set([FIBRE, 1, 0, SPEC], 52); // fibre, shadows on, unused, spec exponent
       cb.set([cx, floorY, cz, R * 3.2], 56);
       return cb;

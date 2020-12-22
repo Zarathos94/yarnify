@@ -1204,29 +1204,12 @@ async fn render_run(cols: usize, rows: usize, out: &str) -> Option<bool> {
         look_at(leye, [center[0], floor_y, center[2]], [0.0, 1.0, 0.0]),
     );
 
+    // Fatten the rendered yarn to match the browser (RADIUS_RENDER in web/src/knit.ts) so the knit
+    // reads as dense fabric rather than an open lattice.
+    let rr = gauge.radius * 2.0;
     let floor = [center[0], floor_y, center[2], span * 1.7];
-    let cam_main = build_cam(
-        vp,
-        light_vp,
-        eye,
-        ld,
-        gauge.radius,
-        SUB_R,
-        SIDES_R,
-        floor,
-        true,
-    );
-    let cam_shadow = build_cam(
-        light_vp,
-        light_vp,
-        eye,
-        ld,
-        gauge.radius,
-        SUB_R,
-        SIDES_R,
-        floor,
-        true,
-    );
+    let cam_main = build_cam(vp, light_vp, eye, ld, rr, SUB_R, SIDES_R, floor, true);
+    let cam_shadow = build_cam(light_vp, light_vp, eye, ld, rr, SUB_R, SIDES_R, floor, true);
     let cam_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some("cam"),
         contents: bytemuck::cast_slice(&cam_main),
