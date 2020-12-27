@@ -64,7 +64,9 @@ impl Default for Params {
             k_contact: 250.0,
             friction: 0.3,
             gravity: 0.0,
-            damping: 6.0,
+            // The two-sided contact tethers make the fabric stiffer than a pure repulsion model, so
+            // a little more damping keeps the frustrated bending/tether balance from ringing.
+            damping: 10.0,
             mass: 5.0e-3,
             dt: 1.0 / 1500.0,
         }

@@ -37,7 +37,7 @@ pub struct Bend {
 pub struct Contact {
     pub a: u32,
     pub b: u32,
-    /// Rest separation, `2 * radius`.
+    /// Tether rest separation — the assembled crossing distance (at least `2 * radius`).
     pub rest: f32,
 }
 
@@ -186,17 +186,19 @@ pub fn stockinette(cols: usize, rows: usize, gauge: Gauge) -> Fabric {
         for col in 0..cols {
             let lo = fab.stitch_base(col, row);
             let up = fab.stitch_base(col, row + 1);
-            let head = (lo + HEAD_K) as u32;
-            contacts.push(Contact {
-                a: head,
-                b: (up + FOOT_A_K) as u32,
-                rest: rest_sep,
-            });
-            contacts.push(Contact {
-                a: head,
-                b: (up + FOOT_B_K) as u32,
-                rest: rest_sep,
-            });
+            let head = lo + HEAD_K;
+            for foot in [FOOT_A_K, FOOT_B_K] {
+                let b = up + foot;
+                // The tether rest is the *assembled* crossing distance (floored at a yarn diameter),
+                // so the interlock starts at equilibrium — no pre-stress to relax violently — and the
+                // two-sided contact simply resists the loops drifting from their knitted arrangement.
+                let rest = (fab.rest[head] - fab.rest[b]).len().max(rest_sep);
+                contacts.push(Contact {
+                    a: head as u32,
+                    b: b as u32,
+                    rest,
+                });
+            }
         }
     }
     fab.contacts = contacts;

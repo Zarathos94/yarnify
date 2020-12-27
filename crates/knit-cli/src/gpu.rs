@@ -954,8 +954,12 @@ async fn render_run(cols: usize, rows: usize, out: &str) -> Option<bool> {
         .max(1.0);
     let floor_y = lo[1] - span0 * 0.7;
 
-    // Relax the free patch (no gravity, no pins) so it curls into its stable stockinette shape — the
-    // app's default hero view — hovering above the floor so it casts a soft shadow.
+    let steps_total = 4000usize;
+    let rscale = 2.0f32; // fatten the rendered yarn to read as dense fabric (matches web/knit.ts)
+    let elev = 0.35f32; // camera elevation, three-quarter view
+
+    // Relax the free patch (no gravity, no pins) so it settles into its stable stockinette shape —
+    // the app's default hero view — hovering above the floor so it casts a soft shadow.
     let p = Params::default();
 
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
@@ -1120,8 +1124,8 @@ async fn render_run(cols: usize, rows: usize, out: &str) -> Option<bool> {
         cmake("frame_pass"),
     );
 
-    // Relax under gravity so the patch hangs and settles.
-    for _ in 0..12 {
+    // Relax so the patch settles (steps_total, in chunks of 250).
+    for _ in 0..steps_total.div_ceil(250) {
         let mut enc = device.create_command_encoder(&Default::default());
         {
             let mut pass = enc.begin_compute_pass(&Default::default());
@@ -1185,8 +1189,8 @@ async fn render_run(cols: usize, rows: usize, out: &str) -> Option<bool> {
 
     // --- camera + light ---
     let eye = [
-        center[0] + span * 0.45,
-        center[1] + span * 0.35,
+        center[0] + span * elev * 1.3,
+        center[1] + span * elev,
         center[2] + span * 1.35,
     ];
     let view = look_at(eye, center, [0.0, 1.0, 0.0]);
@@ -1206,7 +1210,7 @@ async fn render_run(cols: usize, rows: usize, out: &str) -> Option<bool> {
 
     // Fatten the rendered yarn to match the browser (RADIUS_RENDER in web/src/knit.ts) so the knit
     // reads as dense fabric rather than an open lattice.
-    let rr = gauge.radius * 2.0;
+    let rr = gauge.radius * rscale;
     let floor = [center[0], floor_y, center[2], span * 1.7];
     let cam_main = build_cam(vp, light_vp, eye, ld, rr, SUB_R, SIDES_R, floor, true);
     let cam_shadow = build_cam(light_vp, light_vp, eye, ld, rr, SUB_R, SIDES_R, floor, true);

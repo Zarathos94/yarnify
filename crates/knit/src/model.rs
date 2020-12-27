@@ -1,7 +1,9 @@
-//! The yarn force model: stretch, bending about the rest curvature, and one-sided contact
-//! repulsion, plus gravity. Every force is the negative gradient of a potential, so the whole model
-//! is conservative and a single finite-difference test validates all of it at once (see the tests).
-//! Friction, which is dissipative, lives in the integrator ([`crate::solve`]).
+//! The yarn force model: stretch, bending about the rest curvature, and a two-sided contact tether
+//! that holds each yarn crossing near its assembled separation, plus gravity. Every force is the
+//! negative gradient of a potential, so the whole model is conservative and a single finite-difference
+//! test validates all of it at once (see the tests). Friction, which is dissipative, lives in the
+//! integrator ([`crate::solve`]). The tether is what makes the interlocked stockinette a *stable*
+//! ordered minimum: with pure repulsion the loops slowly slide into a lower-energy tangle.
 
 use crate::topology::Fabric;
 use crate::vec::Vec3;
@@ -64,17 +66,19 @@ fn add_bend(fab: &Fabric, x: &[Vec3], p: &Params, out: &mut [Vec3]) {
     }
 }
 
-/// One-sided contact repulsion at persistent yarn crossings: active only when the two nodes are
-/// closer than the rest separation `2r`. `E = ½ k (rest − len)²` while penetrating.
+/// Two-sided tether at persistent yarn crossings: the pair is held near its rest separation `2r` —
+/// pushed apart when the yarns press together and pulled back when they drift apart — so the
+/// interlock cannot unravel into a tangle. `E = ½ k (rest − len)²`. This is what makes the assembled
+/// stockinette a stable, ordered minimum rather than a state the relaxation slides out of.
 fn add_contact(fab: &Fabric, x: &[Vec3], p: &Params, out: &mut [Vec3]) {
     for c in &fab.contacts {
         let (a, b) = (c.a as usize, c.b as usize);
         let (dir, len) = (x[b] - x[a]).dir_len();
-        if len < 1e-9 || len >= c.rest {
+        if len < 1e-9 {
             continue;
         }
-        let pen = c.rest - len; // > 0
-        let f = dir * (p.k_contact * pen); // points a→b; push a back, b forward
+        let disp = c.rest - len; // >0 pressed together (repel), <0 drifted apart (attract)
+        let f = dir * (p.k_contact * disp); // points a→b
         out[a] -= f;
         out[b] += f;
     }
@@ -115,10 +119,8 @@ pub fn potential(fab: &Fabric, x: &[Vec3], p: &Params) -> Potential {
     }
     for c in &fab.contacts {
         let len = (x[c.b as usize] - x[c.a as usize]).len();
-        if len < c.rest {
-            let pen = c.rest - len;
-            e.contact += 0.5 * p.k_contact * pen * pen;
-        }
+        let disp = c.rest - len;
+        e.contact += 0.5 * p.k_contact * disp * disp;
     }
     if p.gravity != 0.0 {
         for xi in x {
@@ -200,29 +202,19 @@ mod tests {
     }
 
     #[test]
-    fn contact_is_one_sided() {
-        // A contact pair beyond its rest separation exerts no force.
+    fn contact_tethers_crossings() {
+        // The contact is a two-sided tether: pulling every crossing well past its rest separation
+        // stores energy (a one-sided repulsion would read zero there), and clearing the contacts
+        // removes the term entirely.
         let g = Gauge::default();
         let mut fab = stockinette(3, 3, g);
-        // Move all contact partners far apart.
-        let far = fab.rest.clone();
         let p = Params::default();
-        let e = potential(&fab, &far, &p);
-        // At rest, interlock pairs may or may not penetrate; force a clearly-separated config:
-        for c in fab.contacts.iter() {
-            let _ = c;
-        }
-        let _ = e;
-        // Direct unit check on the term:
-        let before = potential(&fab, &fab.rest.clone(), &p).contact;
-        // Push the whole fabric apart by scaling — separations grow, contact energy cannot rise.
-        let scaled: Vec<Vec3> = fab.rest.iter().map(|v| *v * 3.0).collect();
-        let after = potential(&fab, &scaled, &p).contact;
+        let spread: Vec<Vec3> = fab.rest.iter().map(|v| *v * 2.0).collect();
         assert!(
-            after <= before + 1e-6,
-            "spreading apart must not increase contact energy"
+            potential(&fab, &spread, &p).contact > 0.0,
+            "a two-sided tether stores energy when the crossings are pulled apart"
         );
         fab.contacts.clear();
-        assert_eq!(potential(&fab, &fab.rest.clone(), &p).contact, 0.0);
+        assert_eq!(potential(&fab, &spread, &p).contact, 0.0);
     }
 }

@@ -115,7 +115,10 @@ fn contact_pass(@builtin(global_invocation_id) gid: vec3<u32>) {
   if (c.alive < 0.5) { return; } // released — the loops here are free to slip apart
   let d = pos[c.b].xyz - pos[c.a].xyz;
   let len = length(d);
-  if (len < 1e-9 || len >= c.rest) { return; }
+  if (len < 1e-9) { return; }
+  // Two-sided tether: the crossing is held near its rest separation — pushed apart if the yarns
+  // press together, pulled back if they drift apart — so the interlock cannot unravel into a tangle.
+  // This is what keeps the stockinette an ordered, stable minimum rather than sliding into a mess.
   let f = (d / len) * (P.k_contact * (c.rest - len));
   add_force(c.a, -f);
   add_force(c.b, f);

@@ -74,20 +74,27 @@ f_a = -coef·ga·... → in code: f_• = coef · g•   (sign folded into g)
 The `1/sinθ` is guarded: if `sinθ < 1e-4` (a straight joint, bending direction undefined) the term is
 skipped — correct, because the energy is flat there to first order.
 
-### One-sided contact repulsion (`add_contact`)
+### Two-sided contact tether (`add_contact`)
 
-At each precomputed crossing `(a, b)`, nodes must not approach closer than `d_c` (about one yarn
-diameter). Active only in compression:
+Each precomputed crossing `(a, b)` is held near a rest separation `d_c` by a **two-sided** tether —
+it pushes the yarns apart if they press together and pulls them back if they drift apart:
 
 ```
 ℓ = |x[b] - x[a]|
-U_contact = ½ k_c (d_c - ℓ)²   if ℓ < d_c else 0
-f_a = -k_c (d_c - ℓ) d/ℓ,   f_b = -f_a     (ℓ < d_c)
+U_contact = ½ k_c (d_c - ℓ)²
+f_a = -k_c (d_c - ℓ) d/ℓ,   f_b = -f_a
 ```
 
-`k_c = 250`. Because contacts are enumerated once from the topology, this is the *whole* of collision
-handling — no broad phase, no proximity query — which is what makes cost depend only on the fixed
-element counts and makes the method GPU-friendly.
+`k_c = 250`. `d_c` is set per crossing to its **assembled** distance (floored at `2r`) in
+`topology.rs`, so the interlock starts at equilibrium — no pre-stress to relax violently. This is the
+change that makes it behave like knit: a purely one-sided repulsion (active only when `ℓ < d_c`) lets
+the interlocked loops slide freely once separated, so the pre-stressed patch **drifts into a
+disordered tangle** over a few thousand steps; the two-sided tether makes the assembled stockinette a
+stable, ordered minimum (the loops can deform and the edges curl, but the weave can't come apart). It
+is the penalty analogue of the topological fact that threaded loops can't pass through one another,
+which the model doesn't otherwise enforce (no self-collision). Because contacts are enumerated once
+from the topology, this is still the *whole* of collision handling — no broad phase, no proximity
+query — so cost depends only on the fixed element counts (GPU-friendly).
 
 Each contact carries an `alive` flag. Setting it to 0 removes the crossing from the pass; sweeping it
 off from a pulled loose end ladders a run down a wale and unknits the row (`solve.rs`, and the browser
@@ -109,7 +116,8 @@ x[i] ← x[i] + h·v[i]
 ```
 
 then the velocity-filter friction pass, then pins (a pinned node overwrites `x[i]` with its target and
-zeros its velocity). `β = 6`, `m = 5e-3`, `h = 1/1500`. The stiffest element (`k_s = 800`) gives
+zeros its velocity). `β = 10`, `m = 5e-3`, `h = 1/1500` (a little more damping than a pure-repulsion
+model needs, to settle the stiffer bending/tether balance). The stiffest element (`k_s = 800`) gives
 `ω = √(k_s/m) ≈ 400`, so `ω·h ≈ 0.27`, comfortably inside the explicit stability region; the implicit
 damping widens the margin. The browser takes ~22 sub-steps per displayed frame.
 
@@ -126,15 +134,16 @@ does not enter the GPU-vs-CPU discrepancy beyond the fixed-point quantum.
 `check` (CPU reference) and `gpucheck` (browser shader on real silicon) must both be green:
 
 1. **energy dissipates & settles** — a free `16×16` patch relaxed 12000 steps: total energy
-   `866 → 3.1` monotonically, `max|v|` falls below threshold.
+   `866 → 430` (it plateaus — the tethers hold the loops in their arched shape), `max|v|` falls below
+   threshold (`0.91`).
 2. **free edges curl** — mean out-of-plane deflection of the free edges, against the interior
    mid-surface, exceeds a fraction of the yarn radius (a flat sheet reads 0). Measured: wale `-0.573`,
    course `-0.072` (radius units).
 3. **course/wale anisotropy** — grip two opposite edges, pull by a fixed strain, relax, read the
-   reaction; the ratio of course to wale stiffness is far above 1. Measured: `34.3 / 3.8 = ×9.06`.
+   reaction; the ratio of course to wale stiffness is far above 1. Measured: `178 / 28 = ×6.42`.
 4. **GPU == CPU** — `gpucheck` runs the browser's `sim.wgsl` headless through `wgpu`: force field
-   matches the CPU reference to `1.0e-3` (the fixed-point quantum `1/4096`), a 120-step trajectory to
-   `3.7e-3` mm, and `yarn.wgsl` rasterises the fabric (`13%` of the frame is yarn) on an RTX 5070.
+   matches the CPU reference to `1.1e-3` (the fixed-point quantum `1/4096`), a 120-step trajectory to
+   `1.1e-3` mm, and `yarn.wgsl` rasterises the fabric (`16%` of the frame is yarn) on an RTX 5070.
 
 ## GPU parallelisation (`sim.wgsl`)
 

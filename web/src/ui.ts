@@ -32,7 +32,7 @@ export class Ui {
       kContact: 250,
       friction: 0.3,
       gravity: 0,
-      damping: 6,
+      damping: 10,
       mass: 5e-3,
       sub: 4,
       colorA: [0.86, 0.55, 0.34],
@@ -86,7 +86,7 @@ export class Ui {
     body.append(section("03", "Forces"));
     body.append(
       slider("Gravity", 0, 4000, 0, 100, "", (v) => (this.params.gravity = v)),
-      slider("Damping", 1, 20, 6, 0.5, "", (v) => (this.params.damping = v)),
+      slider("Damping", 1, 30, 10, 0.5, "", (v) => (this.params.damping = v)),
     );
 
     body.append(section("04", "Colour"));
