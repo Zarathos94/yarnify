@@ -6,8 +6,10 @@
 //! Because it reuses the core, the fabric the browser simulates is byte-for-byte the one `knit-cli`
 //! relaxes and `gpucheck` verifies.
 
+use knit::solve::Sim;
 use knit::topology::{stockinette, Fabric as CoreFabric};
-use knit::Gauge;
+use knit::vec::Vec3;
+use knit::{Gauge, Params};
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen(start)]
@@ -24,16 +26,25 @@ pub fn start() {
 #[wasm_bindgen]
 pub struct Fabric {
     fab: CoreFabric,
+    /// Pre-relaxed node positions — the settled, ordered shape, so the browser starts from a stable
+    /// knit rather than the raw pre-stressed arches and never shows a startup wobble.
+    start: Vec<Vec3>,
 }
 
 #[wasm_bindgen]
 impl Fabric {
-    /// Build a `cols × rows` stockinette patch.
+    /// Build a `cols × rows` stockinette patch and relax it to its settled shape on the CPU, so the
+    /// GPU sim in the browser begins at equilibrium.
     #[wasm_bindgen(constructor)]
     pub fn new(cols: usize, rows: usize) -> Fabric {
-        Fabric {
-            fab: stockinette(cols.max(2), rows.max(2), Gauge::default()),
-        }
+        let fab = stockinette(cols.max(2), rows.max(2), Gauge::default());
+        // Relax to equilibrium before handing the fabric to the browser. Fewer steps for bigger
+        // patches so "cast on" stays quick; the GPU keeps relaxing from wherever this leaves off.
+        let n = fab.node_count().max(1);
+        let steps = (5_000_000 / n).clamp(800, 3000);
+        let mut sim = Sim::new(fab.clone(), Params::default());
+        sim.relax(steps);
+        Fabric { fab, start: sim.x }
     }
 
     pub fn node_count(&self) -> u32 {
@@ -61,10 +72,10 @@ impl Fabric {
         self.fab.gauge.radius
     }
 
-    /// `vec4<f32>` per node: position (xyz) and a pin flag (0 = free).
+    /// `vec4<f32>` per node: position (xyz) and a pin flag (0 = free) — the pre-relaxed shape.
     pub fn positions(&self) -> Vec<u8> {
         let mut v = Vec::with_capacity(self.fab.node_count() * 16);
-        for p in &self.fab.rest {
+        for p in &self.start {
             push_f32(&mut v, p.x);
             push_f32(&mut v, p.y);
             push_f32(&mut v, p.z);
@@ -109,9 +120,9 @@ impl Fabric {
     /// Axis-aligned bounds `[minx,miny,minz, maxx,maxy,maxz]` of the rest patch, for framing the
     /// camera.
     pub fn extent(&self) -> Vec<f32> {
-        let mut lo = self.fab.rest[0];
-        let mut hi = self.fab.rest[0];
-        for p in &self.fab.rest {
+        let mut lo = self.start[0];
+        let mut hi = self.start[0];
+        for p in &self.start {
             lo = lo.min(*p);
             hi = hi.max(*p);
         }
