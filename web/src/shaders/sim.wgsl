@@ -150,48 +150,30 @@ fn integrate(@builtin(global_invocation_id) gid: vec3<u32>) {
   pos[i] = vec4<f32>(x, pos[i].w);
 }
 
-// Build a per-node rotation-minimizing frame (tangent + normal) for the renderer. This runs as a
-// single serial pass along the one continuous yarn so consecutive rings share a frame at each node
-// — the fix for visible seams and twist between segments. The normal is parallel-transported node
-// to node (double-reflection RMF), so the tube has no arbitrary spin along its length.
-@compute @workgroup_size(1)
-fn frame_pass() {
-  let n = P.n_nodes;
-  if (n < 2u) { return; }
+// Build a per-node frame (tangent + normal) for the renderer — one thread per node, fully parallel.
+// Each node's tangent is a central difference of its neighbours and its normal is chosen from a fixed
+// world reference, so the frame is a smooth, deterministic function of the tangent alone. Two adjacent
+// spans therefore read the *same* node frame and the tube stays seamless, with no cross-node data
+// dependency. (An earlier version parallel-transported the normal in one serial thread over the whole
+// strand; that is a pathological GPU pattern — slow, and fragile across drivers — and it is what this
+// replaces.)
+@compute @workgroup_size(64)
+fn frame_pass(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let i = gid.x;
+  if (i >= P.n_nodes) { return; }
 
-  var t_prev = normalize(pos[1].xyz - pos[0].xyz);
-  // Seed the normal with a stable axis that is not near-parallel to the tangent.
+  // Central-difference tangent, with the neighbour indices clamped at the two yarn ends.
+  let ai = select(i - 1u, i, i == 0u);
+  let bi = select(i + 1u, i, i + 1u >= P.n_nodes);
+  var t = pos[bi].xyz - pos[ai].xyz;
+  if (length(t) < 1e-8) { t = vec3<f32>(0.0, 0.0, 1.0); } else { t = normalize(t); }
+
+  // Normal from a stable world axis not near-parallel to the tangent. The yarn lies largely in-plane,
+  // so +z gives a well-defined, slowly-varying normal across the fabric.
   var up = vec3<f32>(0.0, 0.0, 1.0);
-  if (abs(t_prev.z) > 0.9) { up = vec3<f32>(0.0, 1.0, 0.0); }
-  var nrm = normalize(cross(t_prev, up));
-  frame[0] = vec4<f32>(t_prev, 0.0);
-  frame[1] = vec4<f32>(nrm, 0.0);
+  if (abs(t.z) > 0.9) { up = vec3<f32>(0.0, 1.0, 0.0); }
+  let nrm = normalize(cross(t, up));
 
-  for (var i = 1u; i < n; i = i + 1u) {
-    let a = pos[i - 1u].xyz;
-    let b = pos[i].xyz;
-    var tin = b - a;
-    if (length(tin) < 1e-8) { tin = t_prev; } else { tin = normalize(tin); }
-    var t = tin;
-    if (i + 1u < n) {
-      var tout = pos[i + 1u].xyz - b;
-      if (length(tout) > 1e-8) { t = normalize(tin + normalize(tout)); }
-    }
-    if (length(t) < 1e-6) { t = t_prev; } else { t = normalize(t); }
-
-    // Rodrigues rotation of the previous normal from t_prev onto t, then re-orthonormalize.
-    let axis = cross(t_prev, t);
-    let s = length(axis);
-    if (s > 1e-6) {
-      let u = axis / s;
-      let cth = clamp(dot(t_prev, t), -1.0, 1.0);
-      let ang = atan2(s, cth);
-      let ca = cos(ang);
-      nrm = nrm * ca + cross(u, nrm) * sin(ang) + u * dot(u, nrm) * (1.0 - ca);
-    }
-    nrm = normalize(nrm - t * dot(nrm, t));
-    frame[2u * i] = vec4<f32>(t, 0.0);
-    frame[2u * i + 1u] = vec4<f32>(nrm, 0.0);
-    t_prev = t;
-  }
+  frame[2u * i] = vec4<f32>(t, 0.0);
+  frame[2u * i + 1u] = vec4<f32>(nrm, 0.0);
 }

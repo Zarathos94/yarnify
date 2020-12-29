@@ -409,7 +409,7 @@ async fn run() -> Option<bool> {
         let mut pass = enc.begin_compute_pass(&Default::default());
         pass.set_pipeline(&p_frame);
         pass.set_bind_group(0, &bind_group, &[]);
-        pass.dispatch_workgroups(1, 1, 1);
+        pass.dispatch_workgroups((n as u32).div_ceil(WG), 1, 1);
     }
     queue.submit([enc.finish()]);
 
@@ -1151,7 +1151,7 @@ async fn render_run(cols: usize, rows: usize, out: &str) -> Option<bool> {
             let mut pass = enc.begin_compute_pass(&Default::default());
             pass.set_pipeline(&p_frame);
             pass.set_bind_group(0, &cbg, &[]);
-            pass.dispatch_workgroups(1, 1, 1);
+            pass.dispatch_workgroups((n as u32).div_ceil(WG), 1, 1);
         }
         queue.submit([enc.finish()]);
     }

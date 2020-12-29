@@ -375,7 +375,7 @@ export class Knit {
       const fp = enc.beginComputePass();
       fp.setBindGroup(0, this.computeBG);
       fp.setPipeline(this.pipelines["frame_pass"]!);
-      fp.dispatchWorkgroups(1);
+      fp.dispatchWorkgroups(Math.ceil(this.nNodes / WG));
       fp.end();
     }
 
